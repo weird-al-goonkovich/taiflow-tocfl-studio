@@ -29,6 +29,7 @@ import { lookupWordOffline, searchUnifiedOfflineDict, type UnifiedDictHit } from
 import { getPhrasePinyinAndZhuyinOffline } from '../lib/annotateHanzi';
 import { lookupRareCharHybrid } from '../utils/ai';
 import { HanziText } from './HanziText';
+import { SpeakButton } from './SpeakButton';
 import { TOCFL_BANDS } from '../data/grammarData';
 
 interface HanziPdfStudioProps {
@@ -649,17 +650,20 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                           </div>
                           <p className="text-[11px] text-[#6B7280] truncate mt-0.5">{hit.en}</p>
                         </div>
-                        <button
-                          onClick={() => handleToggleHit(hit)}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition ${
-                            added
-                              ? 'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]'
-                              : 'bg-[#171821] hover:bg-[#7C3AED] text-white'
-                          }`}
-                        >
-                          {added ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
-                          {added ? 'Added' : 'Add'}
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <SpeakButton text={hit.hanzi} rate={settings.ttsRate} size="xs" />
+                          <button
+                            onClick={() => handleToggleHit(hit)}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition ${
+                              added
+                                ? 'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]'
+                                : 'bg-[#171821] hover:bg-[#7C3AED] text-white'
+                            }`}
+                          >
+                            {added ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                            {added ? 'Added' : 'Add'}
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -880,6 +884,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                         placeholder="Whole word English meaning..."
                         className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-white border border-[#EAECEF] text-xs"
                       />
+                      <SpeakButton text={r.char} rate={settings.ttsRate} size="xs" />
                       {isMulti && (
                         <button
                           onClick={() => handleSplitRow(idx)}

@@ -12,6 +12,12 @@ import type {
   ReadingPassage,
   SavedHanziSheet,
   SrsCard,
+  TocflBand,
+  UserAccount,
+  UserDailyStat,
+  UserGrammarProgress,
+  UserVocabProgress,
+  UserZhuyinProgress,
   VocabItem,
 } from '../types';
 import { SEED_VOCAB } from '../data/vocabData';
@@ -21,8 +27,7 @@ import { SEED_READINGS } from '../data/readingData';
 import { SEED_CONVERSATIONS } from '../data/conversationData';
 import { TAIWAN_PRONUNCIATION_OVERRIDES } from '../data/taiwanPronunciationOverrides';
 import { pinyinPhraseToZhuyin } from '../lib/pinyinToZhuyin';
-import { getInMemoryDictEntry, registerDictionaryEntries } from '../lib/offlineSegmenter';
-import { stripToneMarks } from '../utils/zhTw';
+import { registerDictionaryEntries } from '../lib/offlineSegmenter';
 
 export class TaiFlowDB extends Dexie {
   vocab!: Table<VocabItem, string>;
@@ -38,6 +43,11 @@ export class TaiFlowDB extends Dexie {
   offlineQueue!: Table<OfflineQueueItem, number>;
   settings!: Table<AppSettings, string>;
   offlineDict!: Table<OfflineDictEntry, string>;
+  users!: Table<UserAccount, string>;
+  userVocabProgress!: Table<UserVocabProgress, string>;
+  userGrammarProgress!: Table<UserGrammarProgress, string>;
+  userZhuyinProgress!: Table<UserZhuyinProgress, string>;
+  userDailyStats!: Table<UserDailyStat, string>;
 
   constructor() {
     super('TaiFlowDB');
@@ -56,7 +66,6 @@ export class TaiFlowDB extends Dexie {
       settings: 'id',
     });
 
-    // Version 2: Safe additive upgrade for 124+ modular TOCFL A1-C2 grammar patterns & mastered tracking
     this.version(2).stores({
       vocab: 'id, hanzi, level, domain, pinyin',
       chars: 'char, pinyin',
@@ -72,7 +81,6 @@ export class TaiFlowDB extends Dexie {
       settings: 'id',
     });
 
-    // Version 3: Safe additive upgrade for 120,000+ local CC-CEDICT offline dictionary
     this.version(3).stores({
       vocab: 'id, hanzi, level, domain, pinyin',
       chars: 'char, pinyin',
@@ -88,6 +96,28 @@ export class TaiFlowDB extends Dexie {
       settings: 'id',
       offlineDict: 't, s, pn, firstChar',
     });
+
+    // Version 4: Multi-user accounts & strictly userId-scoped zero-baseline progress tables
+    this.version(4).stores({
+      vocab: 'id, hanzi, level, domain, pinyin',
+      chars: 'char, pinyin',
+      grammar: 'id, level, category, pattern, mastered',
+      readings: 'id, level, domain',
+      conversations: 'id, level, domain',
+      srsCards: 'id, userId, vocabId, dueAt, level, domain',
+      activities: '++id, userId, kind, timestamp',
+      generatedSentences: '++id, level, createdAt',
+      grammarFixes: '++id, createdAt',
+      hanziSheets: '++id, userId, updatedAt',
+      offlineQueue: '++id, status, type, createdAt',
+      settings: 'id',
+      offlineDict: 't, s, pn, firstChar',
+      users: 'id, &usernameLower, lastLoginAt',
+      userVocabProgress: 'id, userId, vocabId, status, level, domain',
+      userGrammarProgress: 'id, userId, grammarId, mastered',
+      userZhuyinProgress: 'id, userId, symbol, mastered',
+      userDailyStats: 'id, userId, dateISO',
+    });
   }
 }
 
@@ -95,8 +125,8 @@ export const db = new TaiFlowDB();
 
 export const DEFAULT_SETTINGS: AppSettings = {
   id: 'default',
-  targetBand: 'B2',
-  stemFocus: true,
+  targetBand: 'A1',
+  stemFocus: false,
   rubyMode: 'pinyin',
   toneColors: true,
   geminiApiKey: '',
@@ -106,8 +136,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ollamaModel: 'qwen2.5:7b',
   githubGistToken: '',
   githubGistId: '',
-  dailyGoalXp: 120,
+  dailyGoalXp: 100,
   ttsRate: 0.95,
+  preferredVoice: '',
 };
 
 let seedPromise: Promise<void> | null = null;
@@ -120,12 +151,94 @@ export function ensureSeeded(): Promise<void> {
         await db.settings.put(DEFAULT_SETTINGS);
       }
 
+      // Seed curated STEM & core Taiwan vocab first
       const vocabCount = await db.vocab.count();
       if (vocabCount < SEED_VOCAB.length) {
         await db.vocab.bulkPut(SEED_VOCAB);
       }
 
-      // Immediately register curated TOCFL/STEM entries + Taiwan overrides in memory for instant segmentation
+      // Hydrate the 4,084 official Zhong Chinese TOCFL A1-C2 PDF entries into db.vocab (zero-wipe!)
+      const TOCFL_SEED_VER = 'v4-tocfl-4084';
+      const curVocabVer =
+        typeof window !== 'undefined' ? window.localStorage.getItem('taiflow_tocfl_vocab_ver') : null;
+      if (curVocabVer !== TOCFL_SEED_VER || vocabCount < 3000) {
+        try {
+          const base = import.meta.env.BASE_URL || './';
+          const url = `${base.endsWith('/') ? base : `${base}/`}data/tocfl-a1-c2-vocab.json`;
+          const res = await fetch(url);
+          if (res.ok) {
+            const raw = (await res.json()) as {
+              id: string;
+              t: string;
+              v?: string[];
+              p: string;
+              pn: string;
+              z: string;
+              e: string;
+              pos: string;
+              l: TocflBand;
+            }[];
+            const curatedSet = new Set(SEED_VOCAB.map((v) => v.hanzi));
+            const mapped: VocabItem[] = raw
+              .filter((r) => !curatedSet.has(r.t))
+              .map((r) => ({
+                id: r.id,
+                hanzi: r.t,
+                pinyin: r.p,
+                zhuyin: r.z,
+                en: r.e,
+                level: r.l,
+                domain: 'Daily',
+                radical: Array.from(r.t)[0] || '字',
+                strokes: 8,
+                pos: r.pos,
+                variants: r.v,
+                isCoreWord: r.l === 'A1' || r.l === 'A2' || r.l === 'B1',
+                tbclLevel:
+                  r.l === 'A1'
+                    ? 'TBCL 1'
+                    : r.l === 'A2'
+                    ? 'TBCL 2'
+                    : r.l === 'B1'
+                    ? 'TBCL 3'
+                    : r.l === 'B2'
+                    ? 'TBCL 4'
+                    : r.l === 'C1'
+                    ? 'TBCL 5'
+                    : 'TBCL 6',
+                collocations: r.v ? [r.t, ...r.v] : [r.t],
+                examples: [
+                  {
+                    zh: `在準備 TOCFL ${r.l} 時，請熟練「${r.t}」的台灣用法。`,
+                    pinyin: r.p,
+                    en: r.e,
+                  },
+                ],
+              }));
+            // Chunked upsert so startup stays snappy
+            for (let i = 0; i < mapped.length; i += 1000) {
+              await db.vocab.bulkPut(mapped.slice(i, i + 1000));
+            }
+            if (typeof window !== 'undefined') {
+              window.localStorage.setItem('taiflow_tocfl_vocab_ver', TOCFL_SEED_VER);
+            }
+            registerDictionaryEntries(
+              raw.map((r) => ({
+                t: r.t,
+                p: r.p,
+                z: r.z,
+                e: r.e,
+                level: r.l,
+                domain: 'TOCFL',
+              })),
+              false
+            );
+          }
+        } catch {
+          // offline without cache yet — continue cleanly with SEED_VOCAB
+        }
+      }
+
       registerDictionaryEntries(
         SEED_VOCAB.map((v) => ({
           t: v.hanzi,
@@ -159,7 +272,6 @@ export function ensureSeeded(): Promise<void> {
       const grammarCount = await db.grammar.count();
 
       if (currentSeedVer !== SEED_GRAMMAR_VERSION || grammarCount < SEED_GRAMMAR.length) {
-        // Preserve any user-mastered flags & AI-generated patterns while replacing legacy v1 seed IDs
         const existing = await db.grammar.toArray();
         const masteredByPattern = new Map(
           existing.filter((g) => g.mastered).map((g) => [g.pattern, true])
@@ -190,87 +302,84 @@ export function ensureSeeded(): Promise<void> {
         await db.conversations.bulkPut(SEED_CONVERSATIONS);
       }
 
-      const srsCount = await db.srsCards.count();
-      if (srsCount === 0) {
-        const now = Date.now();
-        const initialSeeds = SEED_VOCAB.filter((v) =>
-          ['半導體', '晶圓', '電晶體', '能隙', '微影', '良率', '矩陣', '捷運', '不好意思', '便當'].includes(
-            v.hanzi
-          )
-        );
-        const cards: SrsCard[] = initialSeeds.map((v, idx) => ({
-          id: `srs-${v.id}`,
-          vocabId: v.id,
-          hanzi: v.hanzi,
-          pinyin: v.pinyin,
-          zhuyin: v.zhuyin,
-          en: v.en,
-          level: v.level,
-          domain: v.domain,
-          easeFactor: 2.5,
-          intervalDays: idx < 4 ? 0 : idx * 2,
-          repetitions: idx < 4 ? 0 : 2,
-          dueAt: idx < 4 ? now - 1000 * 60 * 30 : now + 1000 * 60 * 60 * 24 * idx,
-          lapses: 0,
-        }));
-        await db.srsCards.bulkPut(cards);
-      }
-
-      const actCount = await db.activities.count();
-      if (actCount === 0) {
-        const now = Date.now();
-        await db.activities.bulkAdd([
-          {
-            title: '電晶體 · Semiconductor',
-            category: 'SRS Mastery · B2 STEM',
-            metric: '+15 XP',
-            kind: 'stem',
-            timestamp: now - 1000 * 60 * 25,
-            xp: 15,
-          },
-          {
-            title: 'TOCFL B2 Passage',
-            category: 'Reading Exam · 晶圓代工',
-            metric: '92%',
-            kind: 'reading',
-            timestamp: now - 1000 * 60 * 90,
-            xp: 30,
-          },
-          {
-            title: 'Grammar Fix · Spoken TW',
-            category: 'Naturalizer · 寧可…也不',
-            metric: '+20 XP',
-            kind: 'grammar',
-            timestamp: now - 1000 * 60 * 220,
-            xp: 20,
-          },
-          {
-            title: 'A4 Sheet · 24 Hanzi',
-            category: 'Tianzige PDF · STEM Deck',
-            metric: '24 字',
-            kind: 'pdf',
-            timestamp: now - 1000 * 60 * 480,
-            xp: 25,
-          },
-        ]);
-      }
+      // NOTE: Zero mock SRS cards and zero mock activities are seeded.
+      // Every new user strictly starts at 0% / Level A1!
     })();
   }
   return seedPromise;
 }
 
-export async function logActivity(entry: Omit<ActivityLog, 'id' | 'timestamp'>) {
-  await db.activities.add({
-    ...entry,
-    timestamp: Date.now(),
+export function getTodayISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export async function recordUserDailyStat(
+  userId: string,
+  delta: Partial<Omit<UserDailyStat, 'id' | 'userId' | 'dateISO'>>
+) {
+  if (!userId) return;
+  const dateISO = getTodayISO();
+  const id = `${userId}:${dateISO}`;
+  const existing = (await db.userDailyStats.get(id)) || {
+    id,
+    userId,
+    dateISO,
+    wordsLearned: 0,
+    grammarStudied: 0,
+    speakingMinutes: 0,
+    writingSheets: 0,
+    readingPassed: 0,
+    zhuyinPracticed: 0,
+    studySeconds: 0,
+  };
+  await db.userDailyStats.put({
+    ...existing,
+    wordsLearned: existing.wordsLearned + (delta.wordsLearned || 0),
+    grammarStudied: existing.grammarStudied + (delta.grammarStudied || 0),
+    speakingMinutes: existing.speakingMinutes + (delta.speakingMinutes || 0),
+    writingSheets: existing.writingSheets + (delta.writingSheets || 0),
+    readingPassed: existing.readingPassed + (delta.readingPassed || 0),
+    zhuyinPracticed: existing.zhuyinPracticed + (delta.zhuyinPracticed || 0),
+    studySeconds: existing.studySeconds + (delta.studySeconds || 0),
   });
 }
 
-export async function addVocabToSrs(item: VocabItem): Promise<boolean> {
-  const existing = await db.srsCards.where('vocabId').equals(item.id).first();
+let activeUserIdForLogging = '';
+export function setActiveUserIdForDb(userId: string) {
+  activeUserIdForLogging = userId;
+}
+
+export async function logActivity(
+  entry: Omit<ActivityLog, 'id' | 'timestamp'>,
+  userIdOverride?: string
+) {
+  const uid = userIdOverride || entry.userId || activeUserIdForLogging;
+  await db.activities.add({
+    ...entry,
+    userId: uid,
+    timestamp: Date.now(),
+  });
+  if (uid) {
+    await recordUserDailyStat(uid, {
+      wordsLearned: entry.kind === 'vocab' || entry.kind === 'stem' ? 1 : 0,
+      grammarStudied: entry.kind === 'grammar' ? 1 : 0,
+      speakingMinutes: entry.kind === 'speaking' ? 2 : 0,
+      writingSheets: entry.kind === 'pdf' ? 1 : 0,
+      readingPassed: entry.kind === 'reading' ? 1 : 0,
+      zhuyinPracticed: entry.kind === 'zhuyin' ? 1 : 0,
+      studySeconds: 60,
+    });
+  }
+}
+
+export async function addVocabToSrs(item: VocabItem, userIdOverride?: string): Promise<boolean> {
+  const uid = userIdOverride || activeUserIdForLogging;
+  const cardId = uid ? `srs-${uid}-${item.id}` : `srs-${item.id}`;
+  const existing = await db.srsCards.get(cardId);
   if (existing) return false;
   await db.srsCards.put({
-    id: `srs-${item.id}`,
+    id: cardId,
+    userId: uid,
     vocabId: item.id,
     hanzi: item.hanzi,
     pinyin: item.pinyin,
@@ -284,13 +393,31 @@ export async function addVocabToSrs(item: VocabItem): Promise<boolean> {
     dueAt: Date.now(),
     lapses: 0,
   });
-  await logActivity({
-    title: `${item.hanzi} · ${item.domain}`,
-    category: `Added to SRS · ${item.level}`,
-    metric: '+10 XP',
-    kind: item.domain === 'Semiconductor' || item.domain === 'Physics' || item.domain === 'Math' ? 'stem' : 'vocab',
-    xp: 10,
-  });
+  if (uid) {
+    await db.userVocabProgress.put({
+      id: `${uid}:${item.id}`,
+      userId: uid,
+      vocabId: item.id,
+      hanzi: item.hanzi,
+      status: 'learning',
+      level: item.level,
+      domain: item.domain,
+      lastReviewedAt: Date.now(),
+    });
+  }
+  await logActivity(
+    {
+      title: `${item.hanzi} · ${item.domain}`,
+      category: `Added to SRS · ${item.level}`,
+      metric: '+10 XP',
+      kind:
+        item.domain === 'Semiconductor' || item.domain === 'Physics' || item.domain === 'Math'
+          ? 'stem'
+          : 'vocab',
+      xp: 10,
+    },
+    uid
+  );
   return true;
 }
 
@@ -319,32 +446,34 @@ export function computeNextSm2(card: SrsCard, quality: 1 | 3 | 4 | 5): SrsCard {
   };
 }
 
-export async function exportWorkspaceBackup(): Promise<string> {
-  const [settings, srsCards, activities, generatedSentences, grammarFixes, hanziSheets, vocab, readings] =
+export async function exportWorkspaceBackup(userId?: string): Promise<string> {
+  const uid = userId || activeUserIdForLogging;
+  const [settings, srsCards, activities, hanziSheets, vocabProgress, grammarProgress, zhuyinProgress, dailyStats] =
     await Promise.all([
-      db.settings.toArray(),
-      db.srsCards.toArray(),
-      db.activities.toArray(),
-      db.generatedSentences.toArray(),
-      db.grammarFixes.toArray(),
-      db.hanziSheets.toArray(),
-      db.vocab.toArray(),
-      db.readings.toArray(),
+      uid ? db.settings.get(`settings:${uid}`) : db.settings.get('default'),
+      uid ? db.srsCards.where('userId').equals(uid).toArray() : db.srsCards.toArray(),
+      uid ? db.activities.where('userId').equals(uid).toArray() : db.activities.toArray(),
+      uid ? db.hanziSheets.where('userId').equals(uid).toArray() : db.hanziSheets.toArray(),
+      uid ? db.userVocabProgress.where('userId').equals(uid).toArray() : [],
+      uid ? db.userGrammarProgress.where('userId').equals(uid).toArray() : [],
+      uid ? db.userZhuyinProgress.where('userId').equals(uid).toArray() : [],
+      uid ? db.userDailyStats.where('userId').equals(uid).toArray() : [],
     ]);
   return JSON.stringify(
     {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       app: 'TaiFlow (台流中文)',
+      userId: uid,
       data: {
-        settings,
+        settings: settings ? [settings] : [],
         srsCards,
         activities,
-        generatedSentences,
-        grammarFixes,
         hanziSheets,
-        customVocab: vocab.filter((v) => v.id.startsWith('custom-')),
-        customReadings: readings.filter((r) => r.isGenerated),
+        vocabProgress,
+        grammarProgress,
+        zhuyinProgress,
+        dailyStats,
       },
     },
     null,
@@ -372,21 +501,21 @@ export async function importWorkspaceBackup(jsonText: string): Promise<{ importe
     await db.hanziSheets.bulkPut(d.hanziSheets);
     counts.hanziSheets = d.hanziSheets.length;
   }
-  if (Array.isArray(d.generatedSentences) && d.generatedSentences.length) {
-    await db.generatedSentences.bulkPut(d.generatedSentences);
-    counts.generatedSentences = d.generatedSentences.length;
+  if (Array.isArray(d.vocabProgress) && d.vocabProgress.length) {
+    await db.userVocabProgress.bulkPut(d.vocabProgress);
+    counts.vocabProgress = d.vocabProgress.length;
   }
-  if (Array.isArray(d.grammarFixes) && d.grammarFixes.length) {
-    await db.grammarFixes.bulkPut(d.grammarFixes);
-    counts.grammarFixes = d.grammarFixes.length;
+  if (Array.isArray(d.grammarProgress) && d.grammarProgress.length) {
+    await db.userGrammarProgress.bulkPut(d.grammarProgress);
+    counts.grammarProgress = d.grammarProgress.length;
   }
-  if (Array.isArray(d.customVocab) && d.customVocab.length) {
-    await db.vocab.bulkPut(d.customVocab);
-    counts.customVocab = d.customVocab.length;
+  if (Array.isArray(d.zhuyinProgress) && d.zhuyinProgress.length) {
+    await db.userZhuyinProgress.bulkPut(d.zhuyinProgress);
+    counts.zhuyinProgress = d.zhuyinProgress.length;
   }
-  if (Array.isArray(d.customReadings) && d.customReadings.length) {
-    await db.readings.bulkPut(d.customReadings);
-    counts.customReadings = d.customReadings.length;
+  if (Array.isArray(d.dailyStats) && d.dailyStats.length) {
+    await db.userDailyStats.bulkPut(d.dailyStats);
+    counts.dailyStats = d.dailyStats.length;
   }
   return { importedCounts: counts };
 }

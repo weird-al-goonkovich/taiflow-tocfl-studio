@@ -10,10 +10,57 @@ import {
 } from 'lucide-react';
 import type { AppSettings, GrammarCategory, GrammarItem, TocflBand } from '../types';
 import { GRAMMAR_CATEGORIES, TOCFL_BANDS } from '../data/grammarData';
-import { speakZhTw } from '../utils/speech';
+import { speakTaiwanText } from '../lib/taiwanAudio';
+import { SpeakButton } from './SpeakButton';
 import { db, logActivity } from '../db/db';
 import { generateMoreGrammarHybrid } from '../utils/ai';
 import { HanziText } from './HanziText';
+
+const MISS_LIN_PATTERN_TIPS: Record<string, { tip: string; url: string }> = {
+  '又…又…': {
+    tip: 'Miss Lin Tip: In Taiwan speech, 又…又… expresses strong opinion — avoid mixing a positive and negative adjective in the same sentence!',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+  '[V] + 著': {
+    tip: 'Miss Lin Tip: Use 著 for a lingering static state (穿著, 開著, 貼著) vs. 正在 for an active ongoing motion.',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+  '快要…了': {
+    tip: 'Miss Lin Tip: When naming a specific time (明天, 下個月), use 就要…了 rather than 快要…了.',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+  '被': {
+    tip: 'Miss Lin Tip: In Taiwan Mandarin, 被 is often neutral in tech/news, while 讓/叫 are softer in spoken stories (and always need an agent).',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+  '才 vs 就': {
+    tip: 'Miss Lin Tip: 就 = earlier/faster than expected (takes 了); 才 = later/slower than expected (NO sentence-final 了!).',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+  '如果…就…': {
+    tip: 'Miss Lin Tip: Spoken Taiwan Mandarin loves adding 的話 at the end of the 如果/要是 clause!',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+  '不管': {
+    tip: 'Miss Lin Tip: Always include a choice (A 還是 B) or question word (怎麼/多) inside the 不管/無論 clause.',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+  '一點': {
+    tip: 'Miss Lin Tip: 有一點 + Adj expresses a slight complaint ("a bit too..."); Adj + 一點 is a polite request ("a little more...").',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+  '嗎 / 呢 / 吧': {
+    tip: 'Miss Lin Tip: In Taiwan, pair warm sentence particles (啦, 喔, 耶, 嘛) in speech, and drop them in formal reports.',
+    url: 'https://www.youtube.com/playlist?list=PLhRQEakQ5GX6R258I9OFt6GIZNwIepmTE',
+  },
+};
+
+function getMissLinMatch(pattern: string) {
+  for (const [k, v] of Object.entries(MISS_LIN_PATTERN_TIPS)) {
+    if (pattern.includes(k)) return v;
+  }
+  return null;
+}
 
 interface GrammarModuleProps {
   grammar: GrammarItem[];
@@ -30,6 +77,7 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
   const [category, setCategory] = useState<'ALL' | GrammarCategory>('ALL');
   const [search, setSearch] = useState('');
   const [onlyMastered, setOnlyMastered] = useState(false);
+  const [onlyMissLin, setOnlyMissLin] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -52,6 +100,7 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
       if (band !== 'ALL' && g.level !== band) return false;
       if (category !== 'ALL' && g.category !== category) return false;
       if (onlyMastered && !g.mastered) return false;
+      if (onlyMissLin && !getMissLinMatch(g.pattern)) return false;
       if (!q) return true;
       return (
         g.pattern.toLowerCase().includes(q) ||
@@ -158,6 +207,16 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
             />
             Mastered Only ({masteredCount})
           </label>
+          <button
+            onClick={() => setOnlyMissLin(!onlyMissLin)}
+            className={`px-3 py-2 rounded-xl text-xs font-bold transition ${
+              onlyMissLin
+                ? 'bg-[#7C3AED] text-white'
+                : 'bg-[#F3F0FF] text-[#6C5CE7] hover:bg-[#E4DCFF]'
+            }`}
+          >
+            Miss Lin TOCFL A &amp; B Tips
+          </button>
         </div>
 
         {/* TOCFL Band Tabs with Real Counts */}
@@ -270,13 +329,41 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
                 </div>
                 <p className="text-rose-900">{g.dontSay}</p>
               </div>
-              <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#D1FAE5] text-xs">
-                <div className="flex items-center gap-1.5 font-bold text-[#059669] mb-1">
-                  <Check className="w-3.5 h-3.5" /> Natural Taiwan Usage
+              <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#D1FAE5] text-xs flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 font-bold text-[#059669] mb-1">
+                    <Check className="w-3.5 h-3.5" /> Natural Taiwan Usage
+                  </div>
+                  <p className="text-emerald-950 font-medium">{g.sayInstead}</p>
                 </div>
-                <p className="text-emerald-950 font-medium">{g.sayInstead}</p>
+                <SpeakButton text={g.sayInstead} rate={settings.ttsRate} size="xs" />
               </div>
             </div>
+
+            {(() => {
+              const ml = getMissLinMatch(g.pattern);
+              if (!ml) return null;
+              const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+              return (
+                <div className="p-3 rounded-xl bg-[#F3F0FF] border border-[#DDD6FE] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <p className="text-[#4C1D95] font-medium flex-1 min-w-[200px]">{ml.tip}</p>
+                  {online ? (
+                    <a
+                      href={ml.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1.5 rounded-lg bg-[#7C3AED] hover:bg-[#6C5CE7] text-white text-[11px] font-bold shrink-0"
+                    >
+                      Watch Miss Lin Video Lesson
+                    </a>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-[#6B7280]">
+                      Video requires Wi-Fi · Offline notes &amp; audio active
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
 
             {(g.usageNotes || g.confusableWith) && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
@@ -309,7 +396,7 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
                     <p className="text-[#374151] mt-0.5">{ex.en}</p>
                   </div>
                   <button
-                    onClick={() => speakZhTw(ex.zh, settings.ttsRate)}
+                    onClick={() => speakTaiwanText(ex.zh, { rate: settings.ttsRate })}
                     className="p-1.5 rounded-lg hover:bg-[#F3F0FF] text-[#6B7280] hover:text-[#7C3AED] shrink-0"
                   >
                     <Volume2 className="w-4 h-4" />

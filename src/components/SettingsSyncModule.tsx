@@ -276,6 +276,9 @@ export const SettingsSyncModule: React.FC<SettingsSyncModuleProps> = ({
               <input type="file" accept=".csv,.txt" onChange={handleBulkCsvImport} className="hidden" />
             </label>
           </div>
+          <div className="pt-3 border-t border-[#F1F3F5] text-[11px] text-[#6B7280] leading-relaxed">
+            <strong>Open Dataset Attribution (CC BY):</strong> TOCFL A1–C2 Vocabulary &amp; Grammar references aligned with NAER (國家教育研究院《TBCL華語文詞表》), SC-TOP (國家華語測驗推動工作委員會), and MDBG CC-CEDICT (CC BY-SA).
+          </div>
         </div>
       </div>
 

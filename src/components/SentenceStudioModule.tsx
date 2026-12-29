@@ -6,6 +6,7 @@ import { generateSentencesHybrid } from '../utils/ai';
 import { speakZhTw, startZhTwRecognition } from '../utils/speech';
 import { logActivity } from '../db/db';
 import { HanziText } from './HanziText';
+import { SpeakButton } from './SpeakButton';
 
 interface SentenceStudioModuleProps {
   grammar: GrammarItem[];
@@ -205,12 +206,7 @@ export const SentenceStudioModule: React.FC<SentenceStudioModuleProps> = ({
               )}
             </div>
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => speakZhTw(builtSlotSentence, settings.ttsRate)}
-                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <Volume2 className="w-4 h-4" /> Listen
-              </button>
+              <SpeakButton text={builtSlotSentence} rate={settings.ttsRate} showSlow label="Listen" variant="dark" />
               <button
                 onClick={() => onSendToFixer(builtSlotSentence)}
                 className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6C5CE7] text-xs font-semibold inline-flex items-center gap-1.5"

@@ -39,7 +39,11 @@ export default defineConfig({
               ],
             },
             workbox: {
-              globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}', 'data/cedict-tw.json'],
+              globPatterns: [
+                '**/*.{js,css,html,ico,png,svg,woff2}',
+                'data/cedict-tw.json',
+                'data/tocfl-a1-c2-vocab.json',
+              ],
               maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
               runtimeCaching: [
                 {

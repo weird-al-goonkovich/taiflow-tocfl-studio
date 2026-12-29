@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import type { AppSettings, SrsCard, TocflBand, VocabDomain, VocabItem } from '../types';
 import { RubyText } from './RubyText';
-import { speakZhTw } from '../utils/speech';
+import { speakTaiwanText } from '../lib/taiwanAudio';
+import { SpeakButton } from './SpeakButton';
 import { stripToneMarks, TAIWAN_SWAP_RULES } from '../utils/zhTw';
 import { addVocabToSrs, computeNextSm2, db, logActivity } from '../db/db';
 import { searchUnifiedOfflineDict } from '../db/offlineDictService';
@@ -48,6 +49,8 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
   const [query, setQuery] = useState('');
   const [band, setBand] = useState<'ALL' | TocflBand>('ALL');
   const [domain, setDomain] = useState<'ALL' | VocabDomain>('ALL');
+  const [posFilter, setPosFilter] = useState<string>('ALL');
+  const [onlyCore, setOnlyCore] = useState(false);
   const [addedToast, setAddedToast] = useState<string | null>(null);
 
   // SRS state
@@ -64,14 +67,25 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
     );
   }, [effectiveQuery]);
 
+  const bandCounts = useMemo(() => {
+    const c: Record<string, number> = { ALL: vocab.length };
+    for (const b of BANDS) {
+      if (b !== 'ALL') c[b] = vocab.filter((v) => v.level === b).length;
+    }
+    return c;
+  }, [vocab]);
+
   const filteredVocab = useMemo(() => {
     const q = stripToneMarks(redirectMatch ? redirectMatch.taiwan : effectiveQuery);
     return vocab.filter((v) => {
       if (band !== 'ALL' && v.level !== band) return false;
       if (domain !== 'ALL' && v.domain !== domain) return false;
+      if (onlyCore && !v.isCoreWord) return false;
+      if (posFilter !== 'ALL' && !(v.pos || '').startsWith(posFilter)) return false;
       if (!q) return true;
       return (
         v.hanzi.includes(effectiveQuery) ||
+        (v.variants && v.variants.some((vr) => vr.includes(effectiveQuery))) ||
         (redirectMatch && v.hanzi.includes(redirectMatch.taiwan)) ||
         (v.simplifiedAlias && v.simplifiedAlias.includes(effectiveQuery)) ||
         stripToneMarks(v.pinyin).includes(q) ||
@@ -79,7 +93,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
         v.en.toLowerCase().includes(q)
       );
     });
-  }, [vocab, band, domain, effectiveQuery, redirectMatch]);
+  }, [vocab, band, domain, onlyCore, posFilter, effectiveQuery, redirectMatch]);
 
   const cedictFallbackHits = useMemo(() => {
     if (!effectiveQuery || band !== 'ALL' || domain !== 'ALL') return [];
@@ -177,7 +191,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
               </div>
             )}
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap gap-1">
                 {BANDS.map((b) => (
                   <button
@@ -189,11 +203,34 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                         : 'bg-[#F3F4F8] text-[#6B7280] hover:text-[#111827]'
                     }`}
                   >
-                    {b}
+                    {b} ({bandCounts[b] || 0})
                   </button>
                 ))}
               </div>
               <div className="h-6 w-px bg-[#EAECEF] hidden sm:block" />
+              <select
+                value={posFilter}
+                onChange={(e) => setPosFilter(e.target.value)}
+                className="px-2.5 py-1 rounded-lg bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold text-[#374151]"
+                title="Filter by Part of Speech (N, V, Vs, V-sep, M, Adv, Conj)"
+              >
+                <option value="ALL">All POS</option>
+                <option value="N">N (Noun)</option>
+                <option value="V">V (Verb)</option>
+                <option value="Vs">Vs (Stative Verb)</option>
+                <option value="V-sep">V-sep (Separable)</option>
+                <option value="M">M (Measure Word)</option>
+                <option value="Adv">Adv (Adverb)</option>
+                <option value="Conj">Conj (Conjunction)</option>
+              </select>
+              <button
+                onClick={() => setOnlyCore(!onlyCore)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+                  onlyCore ? 'bg-amber-500 text-white' : 'bg-amber-50 text-amber-700'
+                }`}
+              >
+                ★ Core Only
+              </button>
               <div className="flex flex-wrap gap-1">
                 {DOMAINS.map((d) => (
                   <button
@@ -242,6 +279,11 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                         <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#171821] text-white">
                           {item.level}
                         </span>
+                        {item.pos && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                            {item.pos}
+                          </span>
+                        )}
                         <span
                           className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
                             item.domain === 'Semiconductor' || item.domain === 'Physics' || item.domain === 'Math'
@@ -265,6 +307,22 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                     </div>
                   )}
 
+                  {/* Character-by-Character Individual Hanzi Audio Strip */}
+                  {Array.from(item.hanzi).length > 1 && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      {Array.from(item.hanzi).map((ch, cIdx) => (
+                        <button
+                          key={`${item.id}-ch-${cIdx}`}
+                          onClick={() => speakTaiwanText(ch, { rate: 0.85 })}
+                          title={`Play individual Hanzi 「${ch}」`}
+                          className="px-2 py-1 rounded-lg bg-[#F8F9FB] hover:bg-[#F3F0FF] border border-[#EAECEF] hover:border-[#7C3AED] text-xs font-hanzi font-bold text-[#111827] inline-flex items-center gap-1 transition"
+                        >
+                          {ch} <Volume2 className="w-2.5 h-2.5 text-[#7C3AED]" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {item.collocations.length > 0 && (
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
                       {item.collocations.map((col) => (
@@ -285,7 +343,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                           <HanziText text={item.examples[0].zh} surface="light" size="xs" interactive />
                         </div>
                         <button
-                          onClick={() => speakZhTw(item.examples[0].zh, settings.ttsRate)}
+                          onClick={() => speakTaiwanText(item.examples[0].zh, { rate: settings.ttsRate })}
                           className="p-1 rounded-lg hover:bg-[#F3F0FF] text-[#6B7280] hover:text-[#7C3AED] shrink-0"
                           title="Listen (zh-TW)"
                         >
@@ -298,12 +356,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 pt-2">
-                  <button
-                    onClick={() => speakZhTw(item.hanzi, settings.ttsRate)}
-                    className="px-3 py-1.5 rounded-xl bg-[#F3F4F8] hover:bg-[#EAECEF] text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5 transition"
-                  >
-                    <Volume2 className="w-3.5 h-3.5" /> Listen
-                  </button>
+                  <SpeakButton text={item.hanzi} rate={settings.ttsRate} showSlow label="Listen" size="xs" />
                   <button
                     onClick={() => handleAddSrs(item)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition ${
@@ -340,7 +393,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
               </div>
               <div className="flex items-center gap-2 pt-2">
                 <button
-                  onClick={() => speakZhTw(hit.hanzi, settings.ttsRate)}
+                  onClick={() => speakTaiwanText(hit.hanzi, { rate: settings.ttsRate })}
                   className="px-3 py-1.5 rounded-xl bg-[#F3F4F8] hover:bg-[#EAECEF] text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5"
                 >
                   <Volume2 className="w-3.5 h-3.5" /> Listen
@@ -411,7 +464,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
               {srsMode === 'listening' && (
                 <div className="py-4">
                   <button
-                    onClick={() => speakZhTw(currentCard.hanzi, settings.ttsRate)}
+                    onClick={() => speakTaiwanText(currentCard.hanzi, { rate: settings.ttsRate })}
                     className="w-20 h-20 rounded-full bg-[#7C3AED] hover:bg-[#6C5CE7] text-white inline-flex items-center justify-center shadow-lg transition"
                   >
                     <Volume2 className="w-8 h-8" />
@@ -424,7 +477,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                 <button
                   onClick={() => {
                     setRevealed(true);
-                    speakZhTw(currentCard.hanzi, settings.ttsRate);
+                    speakTaiwanText(currentCard.hanzi, { rate: settings.ttsRate });
                   }}
                   className="px-6 py-3 rounded-xl bg-[#171821] hover:bg-[#2A2C3B] text-white text-sm font-semibold transition"
                 >
@@ -443,7 +496,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                     />
                     <p className="text-base font-bold text-[#111827] pt-1">{currentCard.en}</p>
                     <button
-                      onClick={() => speakZhTw(currentCard.hanzi, settings.ttsRate)}
+                      onClick={() => speakTaiwanText(currentCard.hanzi, { rate: settings.ttsRate })}
                       className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7C3AED] hover:underline"
                     >
                       <Volume2 className="w-3.5 h-3.5" /> Play zh-TW Audio

@@ -3,6 +3,8 @@ dist/
 dist-electron/
 release/
 build/icon.iconset/
+.venv-pdf/
+*.pdf
 .env
 .env.*
 .DS_Store

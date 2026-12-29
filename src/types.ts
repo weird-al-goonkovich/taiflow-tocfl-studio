@@ -10,7 +10,9 @@ export type VocabDomain =
 
 export type NavSection =
   | 'dashboard'
+  | 'zhuyin'
   | 'dictionary'
+  | 'analyzer'
   | 'grammar'
   | 'sentence'
   | 'fixer'
@@ -53,6 +55,10 @@ export interface VocabItem {
   examples: VocabExample[];
   simplifiedAlias?: string;
   textbook?: string; // e.g., "Book 1 · L1" (《來！學華語》)
+  pos?: string; // Part of Speech (N, V, Vs, V-sep, M, Adv, etc.)
+  variants?: string[];
+  isCoreWord?: boolean;
+  tbclLevel?: string;
 }
 
 export interface CharEntry {
@@ -93,6 +99,10 @@ export interface GrammarItem {
   slotTemplate?: GrammarSlotTemplate;
   mastered?: boolean;
   isGenerated?: boolean;
+  tbclLevel?: string;
+  missLinUrl?: string;
+  missLinTip?: string;
+  textbookTag?: string;
 }
 
 export interface ReadingQuestion {
@@ -137,8 +147,64 @@ export interface ConversationScenario {
   lines: DialogueLine[];
 }
 
+export interface UserAccount {
+  id: string;
+  username: string;
+  usernameLower: string;
+  passwordHash: string;
+  salt: string;
+  currentLevel: TocflBand;
+  targetLevel: TocflBand;
+  createdAt: number;
+  lastLoginAt: number;
+}
+
+export interface UserVocabProgress {
+  id: string; // `${userId}:${vocabId}`
+  userId: string;
+  vocabId: string;
+  hanzi: string;
+  status: 'learning' | 'mastered';
+  level: TocflBand;
+  domain: VocabDomain;
+  lastReviewedAt: number;
+}
+
+export interface UserGrammarProgress {
+  id: string; // `${userId}:${grammarId}`
+  userId: string;
+  grammarId: string;
+  mastered: boolean;
+  practicedCount: number;
+  updatedAt: number;
+}
+
+export interface UserZhuyinProgress {
+  id: string; // `${userId}:${symbol}`
+  userId: string;
+  symbol: string;
+  mastered: boolean;
+  quizAccuracy: number;
+  practicedCount: number;
+  updatedAt: number;
+}
+
+export interface UserDailyStat {
+  id: string; // `${userId}:${dateISO}`
+  userId: string;
+  dateISO: string; // YYYY-MM-DD
+  wordsLearned: number;
+  grammarStudied: number;
+  speakingMinutes: number;
+  writingSheets: number;
+  readingPassed: number;
+  zhuyinPracticed: number;
+  studySeconds: number;
+}
+
 export interface SrsCard {
   id: string;
+  userId?: string;
   vocabId: string;
   hanzi: string;
   pinyin: string;
@@ -156,10 +222,11 @@ export interface SrsCard {
 
 export interface ActivityLog {
   id?: number;
+  userId?: string;
   title: string;
   category: string;
   metric: string;
-  kind: 'vocab' | 'reading' | 'grammar' | 'speaking' | 'pdf' | 'stem';
+  kind: 'vocab' | 'reading' | 'grammar' | 'speaking' | 'pdf' | 'stem' | 'zhuyin';
   timestamp: number;
   xp: number;
 }
@@ -204,6 +271,7 @@ export interface HanziPdfRow {
 
 export interface SavedHanziSheet {
   id?: number;
+  userId?: string;
   title: string;
   tag: string;
   rows: HanziPdfRow[];
@@ -242,6 +310,7 @@ export interface AppSettings {
   githubGistId: string;
   dailyGoalXp: number;
   ttsRate: number;
+  preferredVoice?: string;
 }
 
 declare global {
