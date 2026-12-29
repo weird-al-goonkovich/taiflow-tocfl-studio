@@ -11,3 +11,6 @@ build/icon.iconset/
 .env.*
 .DS_Store
 *.log
+
+# TCML PDF cache
+.cache/

@@ -30,6 +30,8 @@ export const ReadingLabModule: React.FC<ReadingLabModuleProps> = ({
   onAddCharsToPdf,
 }) => {
   const [band, setBand] = useState<'ALL' | TocflBand>('ALL');
+  const [onlyTcml, setOnlyTcml] = useState(false);
+  const [showEnglish, setShowEnglish] = useState(false);
   const [selectedId, setSelectedId] = useState<string>(readings[0]?.id || '');
   const [examMode, setExamMode] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(300);
@@ -42,8 +44,13 @@ export const ReadingLabModule: React.FC<ReadingLabModuleProps> = ({
   } | null>(null);
 
   const filtered = useMemo(
-    () => (band === 'ALL' ? readings : readings.filter((r) => r.level === band)),
-    [readings, band]
+    () =>
+      readings.filter((r) => {
+        if (band !== 'ALL' && r.level !== band) return false;
+        if (onlyTcml && !r.textbookTag) return false;
+        return true;
+      }),
+    [readings, band, onlyTcml]
   );
 
   const passage = useMemo(
@@ -123,7 +130,7 @@ export const ReadingLabModule: React.FC<ReadingLabModuleProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap gap-1.5 items-center">
           <button
             onClick={() => setBand('ALL')}
             className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
@@ -132,7 +139,7 @@ export const ReadingLabModule: React.FC<ReadingLabModuleProps> = ({
           >
             All ({readings.length})
           </button>
-          {TOCFL_BANDS.map((b) => (
+          {(['Novice 1', 'Novice 2', ...TOCFL_BANDS] as TocflBand[]).map((b) => (
             <button
               key={b}
               onClick={() => setBand(b)}
@@ -143,7 +150,31 @@ export const ReadingLabModule: React.FC<ReadingLabModuleProps> = ({
               {b}
             </button>
           ))}
+          <button
+            onClick={() => setOnlyTcml(!onlyTcml)}
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+              onlyTcml ? 'bg-[#10B981] text-white' : 'bg-[#ECFDF5] text-[#047857]'
+            }`}
+          >
+            OCAC TCML Readings ({readings.filter((r) => r.textbookTag).length})
+          </button>
+          {passage?.englishTranslation && (
+            <button
+              onClick={() => setShowEnglish(!showEnglish)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
+                showEnglish ? 'bg-[#7C3AED] text-white' : 'bg-[#F3F0FF] text-[#6C5CE7]'
+              }`}
+            >
+              {showEnglish ? 'Hide English Translation' : 'Show English Translation'}
+            </button>
+          )}
         </div>
+        {showEnglish && passage?.englishTranslation && (
+          <div className="p-3.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-xs text-[#374151] leading-relaxed">
+            <div className="font-bold text-[#111827] mb-1">Official English Translation ({passage.textbookTag})</div>
+            {passage.englishTranslation}
+          </div>
+        )}
 
         {/* Passage Selector Pills */}
         <div className="flex gap-2 overflow-x-auto pb-1">

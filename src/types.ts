@@ -54,7 +54,8 @@ export interface VocabItem {
   collocations: string[];
   examples: VocabExample[];
   simplifiedAlias?: string;
-  textbook?: string; // e.g., "Book 1 · L1" (《來！學華語》)
+  textbook?: string; // e.g., "來！學華語 B1·L1"
+  textbookTags?: string[]; // Multiple textbook appearances (Books 1-6, 500/1000 Words)
   pos?: string; // Part of Speech (N, V, Vs, V-sep, M, Adv, etc.)
   variants?: string[];
   isCoreWord?: boolean;
@@ -106,6 +107,8 @@ export interface GrammarItem {
   missLinUrl?: string;
   missLinTip?: string;
   textbookTag?: string;
+  bookTags?: string[];
+  sources?: string[];
 }
 
 export interface ReadingQuestion {
@@ -128,6 +131,9 @@ export interface ReadingPassage {
   questions: ReadingQuestion[];
   isGenerated?: boolean;
   createdAt?: number;
+  textbookTag?: string;
+  englishTranslation?: string;
+  audioUrl?: string;
 }
 
 export interface DialogueLine {
@@ -148,6 +154,9 @@ export interface ConversationScenario {
   setting: string;
   nuances: { particle: string; usage: string; example: string }[];
   lines: DialogueLine[];
+  textbookTag?: string;
+  englishTranslation?: string;
+  audioUrl?: string;
 }
 
 export interface UserAccount {

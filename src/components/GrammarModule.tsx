@@ -68,6 +68,20 @@ interface GrammarModuleProps {
   onPracticePattern: (pattern: GrammarItem) => void;
 }
 
+const ALL_GRAMMAR_BANDS: TocflBand[] = ['Novice 1', 'Novice 2', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+
+const TEXTBOOK_FILTERS = [
+  { id: 'ALL', label: 'All Textbooks' },
+  { id: '來！學華語 B1', label: 'Book 1 (Novice)' },
+  { id: '來！學華語 B2', label: 'Book 2 (A1)' },
+  { id: '來！學華語 B3', label: 'Book 3 (A2)' },
+  { id: '來！學華語 B4', label: 'Book 4 (B1)' },
+  { id: '來！學華語 B5', label: 'Book 5 (B1)' },
+  { id: '來！學華語 B6', label: 'Book 6 (B2)' },
+  { id: '五百字說華語', label: '五百字說華語' },
+  { id: '一千字說華語', label: '一千字說華語' },
+];
+
 export const GrammarModule: React.FC<GrammarModuleProps> = ({
   grammar,
   settings,
@@ -75,18 +89,32 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
 }) => {
   const [band, setBand] = useState<'ALL' | TocflBand>('ALL');
   const [category, setCategory] = useState<'ALL' | GrammarCategory>('ALL');
+  const [bookFilter, setBookFilter] = useState<string>('ALL');
+  const [lessonFilter, setLessonFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [onlyMastered, setOnlyMastered] = useState(false);
   const [onlyMissLin, setOnlyMissLin] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(80);
 
   const bandCounts = useMemo(() => {
     const counts: Record<string, number> = { ALL: grammar.length };
-    for (const b of TOCFL_BANDS) {
+    for (const b of ALL_GRAMMAR_BANDS) {
       counts[b] = grammar.filter((g) => g.level === b).length;
     }
     return counts;
+  }, [grammar]);
+
+  const bookCounts = useMemo(() => {
+    const c: Record<string, number> = { ALL: grammar.length };
+    for (const bf of TEXTBOOK_FILTERS) {
+      if (bf.id === 'ALL') continue;
+      c[bf.id] = grammar.filter((g) =>
+        (g.bookTags || (g.textbookTag ? [g.textbookTag] : [])).some((t) => t.startsWith(bf.id))
+      ).length;
+    }
+    return c;
   }, [grammar]);
 
   const masteredCount = useMemo(
@@ -99,6 +127,13 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
     return grammar.filter((g) => {
       if (band !== 'ALL' && g.level !== band) return false;
       if (category !== 'ALL' && g.category !== category) return false;
+      if (bookFilter !== 'ALL') {
+        const tags = g.bookTags || (g.textbookTag ? [g.textbookTag] : []);
+        const matchBook = tags.some((t) =>
+          lessonFilter === 'ALL' ? t.startsWith(bookFilter) : t === `${bookFilter}·L${lessonFilter}`
+        );
+        if (!matchBook) return false;
+      }
       if (onlyMastered && !g.mastered) return false;
       if (onlyMissLin && !getMissLinMatch(g.pattern)) return false;
       if (!q) return true;
@@ -107,10 +142,11 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
         g.pinyin.toLowerCase().includes(q) ||
         g.meaning.toLowerCase().includes(q) ||
         g.formula.toLowerCase().includes(q) ||
+        (g.textbookTag || '').toLowerCase().includes(q) ||
         (g.usageNotes || '').toLowerCase().includes(q)
       );
     });
-  }, [grammar, band, category, search, onlyMastered]);
+  }, [grammar, band, category, bookFilter, lessonFilter, search, onlyMastered, onlyMissLin]);
 
   const handleToggleMastered = async (item: GrammarItem) => {
     const nextVal = !item.mastered;
@@ -229,7 +265,7 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
           >
             All ({bandCounts.ALL})
           </button>
-          {TOCFL_BANDS.map((b) => (
+          {ALL_GRAMMAR_BANDS.map((b) => (
             <button
               key={b}
               onClick={() => setBand(b)}
@@ -237,9 +273,43 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
                 band === b ? 'bg-[#171821] text-white' : 'bg-[#F3F4F8] text-[#6B7280] hover:text-[#111827]'
               }`}
             >
-              {b} ({bandCounts[b]})
+              {b} ({bandCounts[b] || 0})
             </button>
           ))}
+        </div>
+
+        {/* OCAC TCML Textbooks Filter (《來！學華語》 Books 1-6 + 500/1000 Words) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {TEXTBOOK_FILTERS.map((bf) => (
+            <button
+              key={bf.id}
+              onClick={() => {
+                setBookFilter(bf.id);
+                setLessonFilter('ALL');
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                bookFilter === bf.id
+                  ? 'bg-[#10B981] text-white'
+                  : 'bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]'
+              }`}
+            >
+              {bf.label} {bf.id !== 'ALL' ? `(${bookCounts[bf.id] || 0})` : ''}
+            </button>
+          ))}
+          {bookFilter !== 'ALL' && (
+            <select
+              value={lessonFilter}
+              onChange={(e) => setLessonFilter(e.target.value)}
+              className="px-2.5 py-1 rounded-lg bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold text-[#374151]"
+            >
+              <option value="ALL">All Lessons</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => (
+                <option key={n} value={String(n)}>
+                  Lesson {n}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {/* Category Filter Pills */}
@@ -267,7 +337,7 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
       </div>
 
       <div className="grid grid-cols-1 gap-4">
-        {filtered.map((g) => (
+        {filtered.slice(0, visibleLimit).map((g) => (
           <div
             key={g.id}
             className={`bg-white rounded-2xl border shadow-card p-5 space-y-4 transition ${
@@ -284,15 +354,28 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
                     {g.category}
                   </span>
                   <span className="text-[11px] text-[#6B7280] font-medium">{g.register}</span>
+                  {g.textbookTag && (
+                    <span className="px-2 py-0.5 rounded-md bg-[#ECFDF5] text-[#047857] text-[10px] font-bold">
+                      {g.textbookTag}
+                    </span>
+                  )}
+                  {g.tbclLevel && (
+                    <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[10px] font-bold">
+                      {g.tbclLevel}
+                    </span>
+                  )}
                   {g.isGenerated && (
                     <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 text-[10px] font-bold">
                       AI Saved
                     </span>
                   )}
                 </div>
-                <h3 className="text-lg font-bold text-[#111827] mt-1.5 leading-loose">
-                  <HanziText text={g.pattern} surface="light" size="md" />
-                </h3>
+                <div className="flex items-center gap-2 mt-1.5">
+                  <h3 className="text-lg font-bold text-[#111827] leading-loose">
+                    <HanziText text={g.pattern} surface="light" size="md" interactive />
+                  </h3>
+                  <SpeakButton text={g.examples[0]?.zh || g.pattern} rate={settings.ttsRate} size="xs" />
+                </div>
                 <p className="text-xs text-[#6B7280]">{g.meaning}</p>
               </div>
               <div className="flex items-center gap-2">
@@ -406,6 +489,16 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
             </div>
           </div>
         ))}
+        {filtered.length > visibleLimit && (
+          <div className="flex justify-center pt-2">
+            <button
+              onClick={() => setVisibleLimit((n) => n + 80)}
+              className="px-4 py-2 rounded-xl bg-[#171821] hover:bg-[#7C3AED] text-white text-xs font-semibold transition"
+            >
+              Show More Patterns ({visibleLimit} / {filtered.length} shown)
+            </button>
+          </div>
+        )}
         {filtered.length === 0 && (
           <div className="bg-white rounded-2xl border border-[#EAECEF] p-10 text-center text-sm text-[#6B7280]">
             No grammar patterns match your filter. Try clearing the search box or switching TOCFL bands.

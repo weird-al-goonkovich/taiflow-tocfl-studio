@@ -157,8 +157,8 @@ export function ensureSeeded(): Promise<void> {
         await db.vocab.bulkPut(SEED_VOCAB);
       }
 
-      // Hydrate the unified 13,856-word NAER 2026 TBCL/TOCFL master vocabulary (zero-wipe!)
-      const MASTER_SEED_VER = 'v5-tbcl-master-2026';
+      // Hydrate the unified NAER 2026 TBCL/TOCFL + OCAC TCML master vocabulary (zero-wipe!)
+      const MASTER_SEED_VER = 'v6-tcml-2026-master';
       const curVocabVer =
         typeof window !== 'undefined' ? window.localStorage.getItem('taiflow_tocfl_vocab_ver') : null;
       if (curVocabVer !== MASTER_SEED_VER || vocabCount < 10000) {
@@ -181,6 +181,8 @@ export function ensureSeeded(): Promise<void> {
               isCoreWord: boolean;
               topicDomain?: string;
               frequencyRank?: number;
+              textbookTag?: string;
+              textbookTags?: string[];
               sources?: string[];
             }[];
 
@@ -190,7 +192,7 @@ export function ensureSeeded(): Promise<void> {
             for (const r of raw) {
               const curated = curatedByHanzi.get(r.traditional);
               if (curated) {
-                // Enrich curated STEM/Taiwan entry with official TBCL level, frequencyRank & 任務領域
+                // Enrich curated STEM/Taiwan entry with official TBCL level, frequencyRank, 任務領域 & TCML textbook tags
                 mapped.push({
                   ...curated,
                   tbclLevel: r.tbclLevel ? `TBCL ${r.tbclLevel}` : curated.tbclLevel,
@@ -199,6 +201,8 @@ export function ensureSeeded(): Promise<void> {
                   frequencyRank: r.frequencyRank,
                   pos: r.pos || curated.pos,
                   variants: r.variants,
+                  textbook: r.textbookTag || curated.textbook,
+                  textbookTags: r.textbookTags && r.textbookTags.length ? r.textbookTags : curated.textbook ? [curated.textbook] : undefined,
                   sources: r.sources,
                 });
               } else {
@@ -218,6 +222,8 @@ export function ensureSeeded(): Promise<void> {
                   tbclLevel: r.tbclLevel ? `TBCL ${r.tbclLevel}` : undefined,
                   topicDomain: r.topicDomain,
                   frequencyRank: r.frequencyRank,
+                  textbook: r.textbookTag,
+                  textbookTags: r.textbookTags,
                   sources: r.sources,
                   collocations: r.variants && r.variants.length ? [r.traditional, ...r.variants] : [r.traditional],
                   examples: [
@@ -282,12 +288,12 @@ export function ensureSeeded(): Promise<void> {
         await db.chars.bulkPut(SEED_CHARS);
       }
 
-      const SEED_GRAMMAR_VERSION = 'v2-grammar-124';
+      const SEED_GRAMMAR_VERSION = 'v3-tcml-tbcl-grammar';
       const currentSeedVer =
         typeof window !== 'undefined' ? window.localStorage.getItem('taiflow_grammar_seed_ver') : null;
       const grammarCount = await db.grammar.count();
 
-      if (currentSeedVer !== SEED_GRAMMAR_VERSION || grammarCount < SEED_GRAMMAR.length) {
+      if (currentSeedVer !== SEED_GRAMMAR_VERSION || grammarCount < 400) {
         const existing = await db.grammar.toArray();
         const masteredByPattern = new Map(
           existing.filter((g) => g.mastered).map((g) => [g.pattern, true])
@@ -303,6 +309,89 @@ export function ensureSeeded(): Promise<void> {
           mastered: masteredByPattern.get(g.pattern) || g.mastered || false,
         }));
         await db.grammar.bulkPut(mergedSeeds);
+
+        // Also hydrate official TBCL 2026 + OCAC TCML Books 1-6 / 500 & 1000 Words grammar points
+        try {
+          const base = import.meta.env.BASE_URL || './';
+          const gUrl = `${base.endsWith('/') ? base : `${base}/`}data/tbcl-2026-grammar.json`;
+          const gRes = await fetch(gUrl);
+          if (gRes.ok) {
+            const rawG = (await gRes.json()) as {
+              id: string;
+              pattern: string;
+              pinyin?: string;
+              band?: string;
+              tbclLevel?: string;
+              tocflLevel?: TocflBand;
+              meaning?: string;
+              example?: string;
+              examples?: { zh: string; pinyin: string; zhuyin?: string; en: string }[];
+              textbookTag?: string;
+              bookTags?: string[];
+              sources?: string[];
+            }[];
+            const tbclToBand = (lvl?: string, explicit?: TocflBand): TocflBand => {
+              if (explicit) return explicit;
+              if (!lvl) return 'B1';
+              if (lvl === '1') return 'Novice 1';
+              if (lvl === '1*') return 'Novice 2';
+              if (lvl.startsWith('2')) return 'A1';
+              if (lvl.startsWith('3')) return 'A2';
+              if (lvl.startsWith('4')) return 'B1';
+              if (lvl.startsWith('5')) return 'B2';
+              if (lvl.startsWith('6')) return 'C1';
+              return 'C2';
+            };
+            const seedPatterns = new Set(mergedSeeds.map((s) => s.pattern.trim()));
+            const extraGram: GrammarItem[] = [];
+            for (const r of rawG) {
+              if (!r.pattern || seedPatterns.has(r.pattern.trim())) continue;
+              const lvl = tbclToBand(r.tbclLevel, r.tocflLevel);
+              const exList =
+                r.examples && r.examples.length > 0
+                  ? r.examples
+                  : r.example
+                  ? [{ zh: r.example, pinyin: r.pinyin || '', en: r.meaning || '' }]
+                  : [];
+              extraGram.push({
+                id: r.id,
+                pattern: r.pattern,
+                pinyin: r.pinyin || '',
+                level: lvl,
+                category:
+                  r.band === '精熟' || lvl === 'C1' || lvl === 'C2'
+                    ? 'Technical/Academic'
+                    : r.pattern.includes('把') || r.pattern.includes('被')
+                    ? 'Passive/Disposal'
+                    : r.pattern.includes('了') || r.pattern.includes('過') || r.pattern.includes('著')
+                    ? 'Aspect'
+                    : r.pattern.includes('得') || r.pattern.includes('起來') || r.pattern.includes('下去') || r.pattern.includes('滿')
+                    ? 'Complements'
+                    : 'Conjunctions',
+                formula: r.pattern,
+                meaning: r.meaning || (r.textbookTag ? `${r.textbookTag} official pattern` : `TBCL ${r.tbclLevel || ''} official pattern`),
+                register: lvl === 'C1' || lvl === 'C2' ? 'Formal-Academic' : 'Standard Taiwan',
+                usageNotes: r.textbookTag
+                  ? `Official OCAC TCML syllabus pattern (${(r.bookTags || [r.textbookTag]).join(', ')}).`
+                  : `Official NAER 2026 TBCL Level ${r.tbclLevel || ''} grammar point.`,
+                dontSay: '',
+                sayInstead: exList[0]?.zh || r.pattern,
+                examples: exList,
+                mastered: masteredByPattern.get(r.pattern) || false,
+                tbclLevel: r.tbclLevel ? `TBCL ${r.tbclLevel}` : undefined,
+                textbookTag: r.textbookTag,
+                bookTags: r.bookTags,
+                sources: r.sources,
+              });
+            }
+            if (extraGram.length) {
+              await db.grammar.bulkPut(extraGram);
+            }
+          }
+        } catch {
+          // offline fallback
+        }
+
         if (typeof window !== 'undefined') {
           window.localStorage.setItem('taiflow_grammar_seed_ver', SEED_GRAMMAR_VERSION);
         }
@@ -316,6 +405,92 @@ export function ensureSeeded(): Promise<void> {
       const convCount = await db.conversations.count();
       if (convCount < SEED_CONVERSATIONS.length) {
         await db.conversations.bulkPut(SEED_CONVERSATIONS);
+      }
+
+      // Hydrate OCAC TCML Official Dialogues & Culture Readings (Books 1-6, 500 & 1000 Words)
+      const TCML_LESSONS_VER = 'v1-tcml-lessons';
+      const curLessonsVer =
+        typeof window !== 'undefined' ? window.localStorage.getItem('taiflow_tcml_lessons_ver') : null;
+      if (curLessonsVer !== TCML_LESSONS_VER) {
+        try {
+          const base = import.meta.env.BASE_URL || './';
+          const lUrl = `${base.endsWith('/') ? base : `${base}/`}data/tcml-lessons.json`;
+          const lRes = await fetch(lUrl);
+          if (lRes.ok) {
+            const lessons = (await lRes.json()) as {
+              id: string;
+              book: string;
+              bookShort: string;
+              lessonNumber: number;
+              textbookTag: string;
+              tocflLevel: TocflBand;
+              titleZh: string;
+              titleEn: string;
+              kind: 'dialogue' | 'reading';
+              content: string;
+              englishTranslation?: string;
+              lines: { speaker: string; zh: string; pinyin: string; zhuyin?: string; en: string }[];
+              audioUrl?: string;
+            }[];
+
+            const newConvs: ConversationScenario[] = [];
+            const newReads: ReadingPassage[] = [];
+
+            for (const l of lessons) {
+              newConvs.push({
+                id: `conv-${l.id}`,
+                title: `${l.titleZh} (${l.textbookTag})`,
+                subtitle: l.titleEn || `${l.bookShort} Lesson ${l.lessonNumber}`,
+                level: l.tocflLevel,
+                domain: 'Daily',
+                setting: `OCAC TCML · ${l.textbookTag}`,
+                nuances: [],
+                lines: l.lines,
+                textbookTag: l.textbookTag,
+                englishTranslation: l.englishTranslation,
+                audioUrl: l.audioUrl,
+              });
+
+              if (l.kind === 'reading' || l.content.length >= 120) {
+                newReads.push({
+                  id: `read-${l.id}`,
+                  title: `${l.titleZh} · ${l.textbookTag}`,
+                  level: l.tocflLevel,
+                  format: `OCAC TCML ${l.bookShort}`,
+                  domain: 'Daily',
+                  estimatedMinutes: l.tocflLevel === 'B2' ? 6 : 4,
+                  content: l.content,
+                  keyVocab: [],
+                  textbookTag: l.textbookTag,
+                  englishTranslation: l.englishTranslation,
+                  audioUrl: l.audioUrl,
+                  questions: [
+                    {
+                      id: `q-${l.id}-1`,
+                      question: `這篇《${l.bookShort}》第${l.lessonNumber}課課文的主題是什麼？`,
+                      options: [
+                        l.titleZh,
+                        '半導體無塵室製程',
+                        '量子力學微積分推導',
+                        '火星太空探索計畫',
+                      ],
+                      correctIndex: 0,
+                      explanation: `本課標題為「${l.titleZh}」（${l.titleEn}），屬於 ${l.textbookTag}（TOCFL ${l.tocflLevel}）。`,
+                    },
+                  ],
+                });
+              }
+            }
+
+            if (newConvs.length) await db.conversations.bulkPut(newConvs);
+            if (newReads.length) await db.readings.bulkPut(newReads);
+            if (typeof window !== 'undefined') {
+              window.localStorage.setItem('taiflow_tcml_lessons_ver', TCML_LESSONS_VER);
+            }
+          }
+        } catch {
+          // offline fallback
+        }
       }
 
       // NOTE: Zero mock SRS cards and zero mock activities are seeded.

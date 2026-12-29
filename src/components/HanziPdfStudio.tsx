@@ -80,12 +80,16 @@ type PickerCategory =
   | 'TEXTBOOK'
   | 'SRS';
 
-const BOOK_TO_BAND: Record<number, TocflBand> = {
-  1: 'A1',
-  2: 'A2',
-  3: 'B1',
-  4: 'B2',
-};
+const TCML_BOOKS = [
+  { id: '來！學華語 B1', label: 'Book 1 (Novice)' },
+  { id: '來！學華語 B2', label: 'Book 2 (A1)' },
+  { id: '來！學華語 B3', label: 'Book 3 (A2)' },
+  { id: '來！學華語 B4', label: 'Book 4 (B1)' },
+  { id: '來！學華語 B5', label: 'Book 5 (B1)' },
+  { id: '來！學華語 B6', label: 'Book 6 (B2)' },
+  { id: '五百字說華語', label: '五百字說華語' },
+  { id: '一千字說華語', label: '一千字說華語' },
+];
 
 const A4_PREVIEW_W = 794;
 const A4_PREVIEW_H = 1123;
@@ -111,7 +115,8 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
   const [pickerTopic, setPickerTopic] = useState<string>('ALL');
   const [pickerOnlyUnmastered, setPickerOnlyUnmastered] = useState(false);
   const [pickerSortFreq, setPickerSortFreq] = useState(false);
-  const [textbookNum, setTextbookNum] = useState<number>(1);
+  const [textbookId, setTextbookId] = useState<string>('來！學華語 B1');
+  const [textbookLesson, setTextbookLesson] = useState<string>('ALL');
 
   const masteredVocabSet = useMemo(
     () => new Set(userVocabProgress.filter((p) => p.status === 'mastered').map((p) => p.vocabId)),
@@ -263,8 +268,12 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     } else if (pickerCat === 'Semiconductor' || pickerCat === 'Physics' || pickerCat === 'Math') {
       pool = vocab.filter((v) => v.domain === pickerCat);
     } else if (pickerCat === 'TEXTBOOK') {
-      const mappedBand = BOOK_TO_BAND[textbookNum] || 'A1';
-      pool = vocab.filter((v) => v.level === mappedBand);
+      pool = vocab.filter((v) => {
+        const tags = v.textbookTags || (v.textbook ? [v.textbook] : []);
+        return tags.some((t) =>
+          textbookLesson === 'ALL' ? t.startsWith(textbookId) : t === `${textbookId}·L${textbookLesson}`
+        );
+      });
     }
 
     if (pickerTopic !== 'ALL') {
@@ -284,7 +293,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
       en: v.en,
       sourceBadge:
         pickerCat === 'TEXTBOOK'
-          ? `Book ${textbookNum} · ${v.level}`
+          ? (v.textbookTags?.find((t) => t.startsWith(textbookId)) || textbookId)
           : v.topicDomain
           ? `${v.level} · ${v.topicDomain}`
           : `${v.level} · ${v.domain}`,
@@ -292,7 +301,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
       domain: v.domain,
       vocabItem: v,
     }));
-  }, [debouncedQuery, pickerCat, tocflSubBand, pickerTopic, pickerOnlyUnmastered, pickerSortFreq, textbookNum, vocab, srsCards, masteredVocabSet]);
+  }, [debouncedQuery, pickerCat, tocflSubBand, pickerTopic, pickerOnlyUnmastered, pickerSortFreq, textbookId, textbookLesson, vocab, srsCards, masteredVocabSet]);
 
   const handleToggleHit = (hit: UnifiedDictHit) => {
     if (rowCharSet.has(hit.hanzi)) {
@@ -658,18 +667,33 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                 )}
 
                 {pickerCat === 'TEXTBOOK' && !pickerQuery && (
-                  <div className="flex items-center gap-1.5">
-                    {[1, 2, 3, 4].map((num) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {TCML_BOOKS.map((b) => (
                       <button
-                        key={num}
-                        onClick={() => setTextbookNum(num)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
-                          textbookNum === num ? 'bg-[#171821] text-white' : 'bg-[#F8F9FB] text-[#6B7280]'
+                        key={b.id}
+                        onClick={() => {
+                          setTextbookId(b.id);
+                          setTextbookLesson('ALL');
+                        }}
+                        className={`px-2 py-1 rounded-md text-[10px] font-bold ${
+                          textbookId === b.id ? 'bg-[#171821] text-white' : 'bg-[#F8F9FB] text-[#6B7280]'
                         }`}
                       >
-                        Book {num} ({BOOK_TO_BAND[num]})
+                        {b.label}
                       </button>
                     ))}
+                    <select
+                      value={textbookLesson}
+                      onChange={(e) => setTextbookLesson(e.target.value)}
+                      className="px-2 py-1 rounded-md bg-[#F8F9FB] border border-[#EAECEF] text-[10px] font-bold text-[#374151]"
+                    >
+                      <option value="ALL">All Lessons</option>
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => (
+                        <option key={n} value={String(n)}>
+                          L{n}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 )}
 

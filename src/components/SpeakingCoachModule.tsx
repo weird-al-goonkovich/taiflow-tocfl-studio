@@ -39,6 +39,7 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
   settings,
 }) => {
   const [tab, setTab] = useState<'scenarios' | 'roleplay'>('scenarios');
+  const [scenarioFilter, setScenarioFilter] = useState<'ALL' | 'TCML' | 'TAIWAN_LIFE'>('ALL');
   const [selectedId, setSelectedId] = useState(conversations[0]?.id || '');
   const [ttsSpeed, setTtsSpeed] = useState(0.95);
   const [activeLineIdx, setActiveLineIdx] = useState(0);
@@ -76,7 +77,16 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
     },
   ]);
 
-  const scenario = conversations.find((c) => c.id === selectedId) || conversations[0];
+  const filteredConversations = conversations.filter((c) => {
+    if (scenarioFilter === 'TCML') return Boolean(c.textbookTag);
+    if (scenarioFilter === 'TAIWAN_LIFE') return !c.textbookTag;
+    return true;
+  });
+
+  const scenario =
+    filteredConversations.find((c) => c.id === selectedId) ||
+    filteredConversations[0] ||
+    conversations[0];
   const currentLine = scenario?.lines[activeLineIdx] || scenario?.lines[0];
 
   const handleToggleRecord = async () => {
@@ -200,7 +210,27 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
           {/* Scenario Library */}
           <div className="xl:col-span-4 space-y-2.5">
-            {conversations.map((c) => (
+            <div className="flex flex-wrap gap-1.5 pb-1">
+              {(
+                [
+                  ['ALL', `All (${conversations.length})`],
+                  ['TAIWAN_LIFE', `Taiwan Life (${conversations.filter((c) => !c.textbookTag).length})`],
+                  ['TCML', `OCAC TCML (${conversations.filter((c) => c.textbookTag).length})`],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  onClick={() => setScenarioFilter(k)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    scenarioFilter === k ? 'bg-[#171821] text-white' : 'bg-[#F3F4F8] text-[#6B7280]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <div className="space-y-2.5 max-h-[680px] overflow-y-auto pr-1">
+            {filteredConversations.map((c) => (
               <button
                 key={c.id}
                 onClick={() => {
@@ -227,6 +257,7 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
                 <div className="text-[11px] text-[#6B7280] mt-0.5">{c.subtitle}</div>
               </button>
             ))}
+            </div>
           </div>
 
           {/* Dialogue + Shadowing Studio */}

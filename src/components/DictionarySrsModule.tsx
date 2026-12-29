@@ -68,6 +68,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
   const [band, setBand] = useState<'ALL' | TocflBand>('ALL');
   const [domain, setDomain] = useState<'ALL' | VocabDomain>('ALL');
   const [topicDomain, setTopicDomain] = useState<string>('ALL');
+  const [textbookFilter, setTextbookFilter] = useState<string>('ALL');
   const [posFilter, setPosFilter] = useState<string>('ALL');
   const [onlyCore, setOnlyCore] = useState(false);
   const [sortBy, setSortBy] = useState<'official' | 'freq' | 'pinyin' | 'unmastered'>('official');
@@ -139,6 +140,10 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
       if (band !== 'ALL' && v.level !== band) return false;
       if (domain !== 'ALL' && v.domain !== domain) return false;
       if (topicDomain !== 'ALL' && v.topicDomain !== topicDomain) return false;
+      if (textbookFilter !== 'ALL') {
+        const tags = v.textbookTags || (v.textbook ? [v.textbook] : []);
+        if (!tags.some((t) => t.startsWith(textbookFilter))) return false;
+      }
       if (onlyCore && !v.isCoreWord) return false;
       if (posFilter !== 'ALL' && !(v.pos || '').startsWith(posFilter)) return false;
       if (!q) return true;
@@ -163,7 +168,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
       return [...list].sort((a, b) => Number(masteredVocabSet.has(a.id)) - Number(masteredVocabSet.has(b.id)));
     }
     return list;
-  }, [vocab, band, domain, topicDomain, onlyCore, posFilter, sortBy, effectiveQuery, redirectMatch, masteredVocabSet]);
+  }, [vocab, band, domain, topicDomain, textbookFilter, onlyCore, posFilter, sortBy, effectiveQuery, redirectMatch, masteredVocabSet]);
 
   const cedictFallbackHits = useMemo(() => {
     if (!effectiveQuery || band !== 'ALL' || domain !== 'ALL') return [];
@@ -278,6 +283,22 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                 ))}
               </div>
               <div className="h-6 w-px bg-[#EAECEF] hidden sm:block" />
+              <select
+                value={textbookFilter}
+                onChange={(e) => setTextbookFilter(e.target.value)}
+                className="px-2.5 py-1 rounded-lg bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#047857]"
+                title="Filter by Official OCAC TCML Textbooks"
+              >
+                <option value="ALL">All TCML Textbooks</option>
+                <option value="來！學華語 B1">來！學華語 Book 1 (Novice)</option>
+                <option value="來！學華語 B2">來！學華語 Book 2 (A1)</option>
+                <option value="來！學華語 B3">來！學華語 Book 3 (A2)</option>
+                <option value="來！學華語 B4">來！學華語 Book 4 (B1)</option>
+                <option value="來！學華語 B5">來！學華語 Book 5 (B1)</option>
+                <option value="來！學華語 B6">來！學華語 Book 6 (B2)</option>
+                <option value="五百字說華語">五百字說華語 (A1–A2)</option>
+                <option value="一千字說華語">一千字說華語 (A2–B1)</option>
+              </select>
               <select
                 value={topicDomain}
                 onChange={(e) => setTopicDomain(e.target.value)}
@@ -397,6 +418,11 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                         {item.isCoreWord && (
                           <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
                             ★ Core
+                          </span>
+                        )}
+                        {item.textbook && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
+                            {item.textbook}
                           </span>
                         )}
                         {item.pos && (

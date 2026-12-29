@@ -277,7 +277,7 @@ export const SettingsSyncModule: React.FC<SettingsSyncModuleProps> = ({
             </label>
           </div>
           <div className="pt-3 border-t border-[#F1F3F5] text-[11px] text-[#6B7280] leading-relaxed">
-            <strong>Open Data Attribution (CC BY):</strong> Official 2026 vocabulary, character grades, frequency ranks, and grammar points are sourced from 國家教育研究院 (NAER)《TBCL華語文詞表2026修訂版》、《漢字表》、《通用詞頻表》、《語法點表》(CC BY), SC-TOP (國家華語測驗推動工作委員會), and MDBG CC-CEDICT (CC BY-SA).
+            <strong>Open Data &amp; Curriculum Attribution (CC BY):</strong> Official 2026 vocabulary, character grades, frequency ranks, and grammar points are sourced from 國家教育研究院 (NAER)《TBCL華語文詞表2026修訂版》、《漢字表》、《通用詞頻表》、《語法點表》(CC BY), SC-TOP (國家華語測驗推動工作委員會), 中華民國僑務委員會 (OCAC) 臺灣華語文學習中心 (TCML)《來！學華語》第一至六冊、《五百字說華語》、《一千字說華語》, and MDBG CC-CEDICT (CC BY-SA).
           </div>
         </div>
       </div>
