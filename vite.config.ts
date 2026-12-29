@@ -46,8 +46,9 @@ export default defineConfig({
                 'data/tbcl-2026-hanzi.json',
                 'data/tbcl-2026-grammar.json',
                 'data/tcml-lessons.json',
+                'data/sentences-tw.json',
               ],
-              maximumFileSizeToCacheInBytes: 40 * 1024 * 1024,
+              maximumFileSizeToCacheInBytes: 50 * 1024 * 1024,
               runtimeCaching: [
                 {
                   urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

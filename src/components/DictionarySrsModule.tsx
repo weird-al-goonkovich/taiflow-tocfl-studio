@@ -9,7 +9,7 @@ import {
   Sparkles,
   Volume2,
 } from 'lucide-react';
-import type { AppSettings, SrsCard, TocflBand, UserVocabProgress, VocabDomain, VocabItem } from '../types';
+import type { AppSettings, GrammarItem, SrsCard, TocflBand, UserVocabProgress, VocabDomain, VocabItem } from '../types';
 import { RubyText } from './RubyText';
 import { speakTaiwanText } from '../lib/taiwanAudio';
 import { SpeakButton } from './SpeakButton';
@@ -17,10 +17,12 @@ import { stripToneMarks, TAIWAN_SWAP_RULES } from '../utils/zhTw';
 import { addVocabToSrs, computeNextSm2, db, logActivity } from '../db/db';
 import { searchUnifiedOfflineDict } from '../db/offlineDictService';
 import { HanziText } from './HanziText';
+import { WordBandUsagePanel } from './WordBandUsagePanel';
 
 interface DictionarySrsModuleProps {
   userId?: string;
   vocab: VocabItem[];
+  grammar?: GrammarItem[];
   userVocabProgress?: UserVocabProgress[];
   srsCards: SrsCard[];
   settings: AppSettings;
@@ -57,6 +59,7 @@ const DOMAINS: ('ALL' | VocabDomain)[] = [
 export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
   userId = '',
   vocab,
+  grammar = [],
   userVocabProgress = [],
   srsCards,
   settings,
@@ -64,6 +67,7 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
   onAddCharsToPdf,
 }) => {
   const [tab, setTab] = useState<'dictionary' | 'srs'>('dictionary');
+  const [expandedWordIds, setExpandedWordIds] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
   const [band, setBand] = useState<'ALL' | TocflBand>('ALL');
   const [domain, setDomain] = useState<'ALL' | VocabDomain>('ALL');
@@ -368,9 +372,11 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
       {/* Dictionary Grid */}
       {tab === 'dictionary' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {filteredVocab.slice(0, 60).map((item) => {
+          {filteredVocab.slice(0, 60).map((item, cardIdx) => {
             const inSrs = srsVocabSet.has(item.id);
             const isKnown = masteredVocabSet.has(item.id);
+            const isBandPanelOpen =
+              expandedWordIds[item.id] ?? (Boolean(effectiveQuery) && cardIdx === 0);
             return (
               <div
                 key={item.id}
@@ -501,8 +507,25 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 pt-2">
+                <div className="flex flex-wrap items-center gap-2 pt-2">
                   <SpeakButton text={item.hanzi} rate={settings.ttsRate} showSlow label="Listen" size="xs" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedWordIds((prev) => ({
+                        ...prev,
+                        [item.id]: !isBandPanelOpen,
+                      }))
+                    }
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+                      isBandPanelOpen
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'bg-[#F3F0FF] text-[#6C5CE7] hover:bg-[#E4DCFF]'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {isBandPanelOpen ? 'Hide Band Usage & Sentences' : 'Band Usage & Sentences'}
+                  </button>
                   <button
                     onClick={() => handleAddSrs(item)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition ${
@@ -520,6 +543,21 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                     <FilePlus2 className="w-3.5 h-3.5" /> + Hanzi PDF
                   </button>
                 </div>
+
+                {isBandPanelOpen && (
+                  <WordBandUsagePanel
+                    item={item}
+                    allVocab={vocab}
+                    allGrammar={grammar}
+                    userId={userId}
+                    settings={settings}
+                    onAddCharsToPdf={onAddCharsToPdf}
+                    onToast={(msg) => {
+                      setAddedToast(msg);
+                      setTimeout(() => setAddedToast(null), 2500);
+                    }}
+                  />
+                )}
               </div>
             );
           })}

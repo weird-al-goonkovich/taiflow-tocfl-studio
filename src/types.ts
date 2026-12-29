@@ -1,4 +1,29 @@
 export type TocflBand = 'Novice 1' | 'Novice 2' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
+export type BandUsageKey = 'Novice' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2' | 'STEM';
+
+export interface OfflineSentence {
+  id: string;
+  zh: string;
+  en: string;
+  band: BandUsageKey;
+  src: string;
+  register: string;
+}
+
+export interface UserSavedSentence {
+  id: string;
+  userId: string;
+  word: string;
+  band: BandUsageKey;
+  context: string;
+  zh: string;
+  en: string;
+  wordUsageNote: string;
+  grammarTag: string;
+  register: string;
+  source: 'corpus' | 'offline-synth' | 'gemini' | 'ollama';
+  createdAt: number;
+}
 export type VocabDomain =
   | 'Daily'
   | 'Campus'

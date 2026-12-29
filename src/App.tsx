@@ -746,6 +746,7 @@ export function App() {
               <DictionarySrsModule
                 userId={currentUser.id}
                 vocab={vocab}
+                grammar={grammar}
                 userVocabProgress={userVocabProgress}
                 srsCards={srsCards}
                 settings={settings}

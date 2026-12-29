@@ -179,6 +179,7 @@ export async function exportUserLoginFile(userId: string): Promise<{ fileName: s
     dailyStats,
     activities,
     hanziSheets,
+    savedSentences,
   ] = await Promise.all([
     db.settings.get(`settings:${userId}`),
     db.srsCards.where('userId').equals(userId).toArray(),
@@ -188,6 +189,7 @@ export async function exportUserLoginFile(userId: string): Promise<{ fileName: s
     db.userDailyStats.where('userId').equals(userId).toArray(),
     db.activities.where('userId').equals(userId).toArray(),
     db.hanziSheets.where('userId').equals(userId).toArray(),
+    db.userSavedSentences.where('userId').equals(userId).toArray(),
   ]);
 
   const payload = {
@@ -203,6 +205,7 @@ export async function exportUserLoginFile(userId: string): Promise<{ fileName: s
       dailyStats,
       activities,
       hanziSheets,
+      savedSentences,
     },
   };
 
@@ -256,6 +259,11 @@ export async function importUserLoginFile(
         d.hanziSheets.map((s: Record<string, unknown>) => ({ ...s, id: undefined, userId: user.id }))
       );
     }
+    if (Array.isArray(d.savedSentences) && d.savedSentences.length) {
+      await db.userSavedSentences.bulkPut(
+        d.savedSentences.map((s: Record<string, unknown>) => ({ ...s, userId: user.id }))
+      );
+    }
 
     setSavedActiveUserId(user.id, true);
     return { user };
@@ -273,6 +281,7 @@ export async function resetUserProgressToZero(userId: string): Promise<void> {
     db.userDailyStats.where('userId').equals(userId).delete(),
     db.activities.where('userId').equals(userId).delete(),
     db.hanziSheets.where('userId').equals(userId).delete(),
+    db.userSavedSentences.where('userId').equals(userId).delete(),
   ]);
   await db.users.update(userId, { currentLevel: 'A1', targetLevel: 'A1' });
   const existingSettings = await db.settings.get(`settings:${userId}`);

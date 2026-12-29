@@ -16,6 +16,7 @@ import type {
   UserAccount,
   UserDailyStat,
   UserGrammarProgress,
+  UserSavedSentence,
   UserVocabProgress,
   UserZhuyinProgress,
   VocabItem,
@@ -48,6 +49,7 @@ export class TaiFlowDB extends Dexie {
   userGrammarProgress!: Table<UserGrammarProgress, string>;
   userZhuyinProgress!: Table<UserZhuyinProgress, string>;
   userDailyStats!: Table<UserDailyStat, string>;
+  userSavedSentences!: Table<UserSavedSentence, string>;
 
   constructor() {
     super('TaiFlowDB');
@@ -117,6 +119,29 @@ export class TaiFlowDB extends Dexie {
       userGrammarProgress: 'id, userId, grammarId, mastered',
       userZhuyinProgress: 'id, userId, symbol, mastered',
       userDailyStats: 'id, userId, dateISO',
+    });
+
+    // Version 5: Add userSavedSentences for permanent offline caching of unlimited generated sentences
+    this.version(5).stores({
+      vocab: 'id, hanzi, level, domain, pinyin',
+      chars: 'char, pinyin',
+      grammar: 'id, level, category, pattern, mastered',
+      readings: 'id, level, domain',
+      conversations: 'id, level, domain',
+      srsCards: 'id, userId, vocabId, dueAt, level, domain',
+      activities: '++id, userId, kind, timestamp',
+      generatedSentences: '++id, level, createdAt',
+      grammarFixes: '++id, createdAt',
+      hanziSheets: '++id, userId, updatedAt',
+      offlineQueue: '++id, status, type, createdAt',
+      settings: 'id',
+      offlineDict: 't, s, pn, firstChar',
+      users: 'id, &usernameLower, lastLoginAt',
+      userVocabProgress: 'id, userId, vocabId, status, level, domain',
+      userGrammarProgress: 'id, userId, grammarId, mastered',
+      userZhuyinProgress: 'id, userId, symbol, mastered',
+      userDailyStats: 'id, userId, dateISO',
+      userSavedSentences: 'id, userId, word, band, createdAt',
     });
   }
 }
@@ -639,7 +664,7 @@ export function computeNextSm2(card: SrsCard, quality: 1 | 3 | 4 | 5): SrsCard {
 
 export async function exportWorkspaceBackup(userId?: string): Promise<string> {
   const uid = userId || activeUserIdForLogging;
-  const [settings, srsCards, activities, hanziSheets, vocabProgress, grammarProgress, zhuyinProgress, dailyStats] =
+  const [settings, srsCards, activities, hanziSheets, vocabProgress, grammarProgress, zhuyinProgress, dailyStats, savedSentences] =
     await Promise.all([
       uid ? db.settings.get(`settings:${uid}`) : db.settings.get('default'),
       uid ? db.srsCards.where('userId').equals(uid).toArray() : db.srsCards.toArray(),
@@ -649,10 +674,11 @@ export async function exportWorkspaceBackup(userId?: string): Promise<string> {
       uid ? db.userGrammarProgress.where('userId').equals(uid).toArray() : [],
       uid ? db.userZhuyinProgress.where('userId').equals(uid).toArray() : [],
       uid ? db.userDailyStats.where('userId').equals(uid).toArray() : [],
+      uid ? db.userSavedSentences.where('userId').equals(uid).toArray() : [],
     ]);
   return JSON.stringify(
     {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       app: 'TaiFlow (台流中文)',
       userId: uid,
@@ -665,6 +691,7 @@ export async function exportWorkspaceBackup(userId?: string): Promise<string> {
         grammarProgress,
         zhuyinProgress,
         dailyStats,
+        savedSentences,
       },
     },
     null,
@@ -707,6 +734,10 @@ export async function importWorkspaceBackup(jsonText: string): Promise<{ importe
   if (Array.isArray(d.dailyStats) && d.dailyStats.length) {
     await db.userDailyStats.bulkPut(d.dailyStats);
     counts.dailyStats = d.dailyStats.length;
+  }
+  if (Array.isArray(d.savedSentences) && d.savedSentences.length) {
+    await db.userSavedSentences.bulkPut(d.savedSentences);
+    counts.savedSentences = d.savedSentences.length;
   }
   return { importedCounts: counts };
 }
