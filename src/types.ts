@@ -28,6 +28,16 @@ export interface VocabExample {
   en: string;
 }
 
+export interface OfflineDictEntry {
+  t: string; // Traditional Chinese (primary key)
+  s: string; // Simplified (empty if same as t)
+  p: string; // Tone-marked Pinyin (Taiwan MOE standard)
+  pn: string; // Tone-stripped lowercase search pinyin
+  z: string; // Zhuyin / Bopomofo
+  e: string; // Concise English definitions
+  firstChar: string; // First character index for fast prefix/segmenter lookup
+}
+
 export interface VocabItem {
   id: string;
   hanzi: string;
@@ -42,6 +52,7 @@ export interface VocabItem {
   collocations: string[];
   examples: VocabExample[];
   simplifiedAlias?: string;
+  textbook?: string; // e.g., "Book 1 · L1" (《來！學華語》)
 }
 
 export interface CharEntry {

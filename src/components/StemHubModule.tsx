@@ -4,6 +4,7 @@ import type { AppSettings, VocabItem } from '../types';
 import { RubyText } from './RubyText';
 import { speakZhTw } from '../utils/speech';
 import { addVocabToSrs } from '../db/db';
+import { HanziText } from './HanziText';
 
 interface StemHubModuleProps {
   vocab: VocabItem[];
@@ -119,7 +120,9 @@ export const StemHubModule: React.FC<StemHubModuleProps> = ({
               <p className="text-xs text-[#6B7280] bg-[#F8F9FB] px-3 py-2 rounded-xl">{item.taiwanNote}</p>
             )}
             {item.examples[0] && (
-              <p className="text-xs text-[#374151] leading-relaxed">{item.examples[0].zh}</p>
+              <div className="leading-loose">
+                <HanziText text={item.examples[0].zh} surface="light" size="xs" interactive />
+              </div>
             )}
             <div className="flex items-center gap-2 pt-1">
               <button

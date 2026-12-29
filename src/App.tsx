@@ -40,6 +40,14 @@ import { HanziPdfStudio } from './components/HanziPdfStudio';
 import { StemHubModule } from './components/StemHubModule';
 import { SettingsSyncModule } from './components/SettingsSyncModule';
 import { processOfflineQueue } from './utils/ai';
+import {
+  hydrateOfflineDictInBackground,
+  lookupWordOffline,
+  type OfflineDictStatus,
+} from './db/offlineDictService';
+import { DisplayContext } from './context/DisplayContext';
+import { HanziText } from './components/HanziText';
+import { WordLookupPopover } from './components/WordLookupPopover';
 
 const NEXT_BAND: Record<TocflBand, TocflBand> = {
   A1: 'A2',
@@ -62,11 +70,21 @@ export function App() {
   const [practicePattern, setPracticePattern] = useState<GrammarItem | null>(null);
   const [fixerSeedText, setFixerSeedText] = useState<string>('');
   const [injectedPdfChars, setInjectedPdfChars] = useState<string>('');
+  const [activeLookupWord, setActiveLookupWord] = useState<string | null>(null);
+  const [dictStatus, setDictStatus] = useState<OfflineDictStatus>({
+    ready: false,
+    loading: true,
+    count: 0,
+    progressPct: 0,
+  });
 
   const isElectron = Boolean(window.electronAPI?.isElectron);
 
   useEffect(() => {
-    ensureSeeded().then(() => setSeeded(true));
+    ensureSeeded().then(() => {
+      setSeeded(true);
+      hydrateOfflineDictInBackground((st) => setDictStatus(st));
+    });
   }, []);
 
   const settings = useLiveQuery(() => db.settings.get('default'), []) || DEFAULT_SETTINGS;
@@ -134,9 +152,21 @@ export function App() {
     await db.settings.put(next);
   };
 
-  const handleRubyCycle = (mode: RubyMode) => {
-    updateSettings({ rubyMode: settings.rubyMode === mode ? 'none' : mode });
+  const showPinyin = settings.rubyMode === 'pinyin' || settings.rubyMode === 'both';
+  const showZhuyin = settings.rubyMode === 'zhuyin' || settings.rubyMode === 'both';
+
+  const toggleIndependentRuby = (which: 'pinyin' | 'zhuyin') => {
+    const nextPy = which === 'pinyin' ? !showPinyin : showPinyin;
+    const nextZy = which === 'zhuyin' ? !showZhuyin : showZhuyin;
+    const nextMode: RubyMode =
+      nextPy && nextZy ? 'both' : nextPy ? 'pinyin' : nextZy ? 'zhuyin' : 'none';
+    updateSettings({ rubyMode: nextMode });
   };
+
+  const activeLookupHit = useMemo(
+    () => (activeLookupWord ? lookupWordOffline(activeLookupWord, vocab) : null),
+    [activeLookupWord, vocab, dictStatus.count]
+  );
 
   const handleAddCharsToPdf = (newChars: string) => {
     setInjectedPdfChars(newChars);
@@ -181,11 +211,17 @@ export function App() {
     ? 'bg-[#10B981]'
     : 'bg-amber-500';
 
-  const connectivityLabel = settings.useOllama
-    ? 'Local Ollama LLM Active'
-    : isOnline
-    ? 'Online (Wi-Fi Connected)'
-    : 'Offline Mode (100% Local)';
+  const connectivityLabel = `${
+    settings.useOllama
+      ? 'Local Ollama LLM Active'
+      : isOnline
+      ? 'Online (Wi-Fi Connected)'
+      : 'Offline Mode (100% Local)'
+  } · ${
+    dictStatus.count > 0
+      ? `Offline Dict Ready (${Math.round(dictStatus.count / 1000)}k words)`
+      : 'Loading Offline Dict...'
+  }`;
 
   if (!seeded) {
     return (
@@ -199,6 +235,19 @@ export function App() {
   }
 
   return (
+    <DisplayContext.Provider
+      value={{
+        showPinyin,
+        showZhuyin,
+        showToneColors: settings.toneColors,
+        ttsRate: settings.ttsRate,
+        openWordLookup: (w) => setActiveLookupWord(w),
+        activeLookupWord,
+        activeLookupHit,
+        closeWordLookup: () => setActiveLookupWord(null),
+        addCharsToPdf: handleAddCharsToPdf,
+      }}
+    >
     <div className="h-screen w-screen overflow-hidden bg-[#F3F4F8] flex flex-col md:flex-row no-print">
       {/* ==================== ZONE 1: Far-Left Narrow Dark Icon Rail (64px) ==================== */}
       <aside
@@ -369,8 +418,10 @@ export function App() {
             <span className="text-[10px] font-bold uppercase tracking-wider text-white/80">
               Semiconductor Term of the Day
             </span>
-            <div className="text-xl font-extrabold leading-tight">環繞閘極</div>
-            <p className="text-[11px] text-white/85">huánrào zhájí · Gate-All-Around (2nm)</p>
+            <div className="mt-1">
+              <HanziText text="環繞閘極" surface="accent" size="lg" interactive />
+            </div>
+            <p className="text-[11px] text-white/85">Gate-All-Around (2nm)</p>
             <button
               onClick={() => setSection('stem')}
               className="mt-2 px-3.5 py-1.5 rounded-full bg-white text-[#6C5CE7] text-[11px] font-bold hover:bg-white/90 transition"
@@ -432,12 +483,12 @@ export function App() {
               />
             </div>
 
-            {/* Compact Ruby & Tone Toggles */}
+            {/* Compact Ruby & Tone Toggles (Independent Pinyin / 注音 / Tones) */}
             <div className="flex items-center gap-1 bg-white border border-[#EAECEF] rounded-2xl p-1 shadow-card">
               <button
-                onClick={() => handleRubyCycle('pinyin')}
+                onClick={() => toggleIndependentRuby('pinyin')}
                 className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition ${
-                  settings.rubyMode === 'pinyin' || settings.rubyMode === 'both'
+                  showPinyin
                     ? 'bg-[#F3F0FF] text-[#7C3AED]'
                     : 'text-[#6B7280] hover:text-[#111827]'
                 }`}
@@ -445,9 +496,9 @@ export function App() {
                 Pinyin
               </button>
               <button
-                onClick={() => handleRubyCycle('zhuyin')}
+                onClick={() => toggleIndependentRuby('zhuyin')}
                 className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition ${
-                  settings.rubyMode === 'zhuyin' || settings.rubyMode === 'both'
+                  showZhuyin
                     ? 'bg-[#F3F0FF] text-[#7C3AED]'
                     : 'text-[#6B7280] hover:text-[#111827]'
                 }`}
@@ -465,6 +516,20 @@ export function App() {
                 Tones
               </button>
             </div>
+
+            {/* Offline Dict Readiness Pill */}
+            <button
+              onClick={() => setSection('settings')}
+              title={connectivityLabel}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 h-10 rounded-2xl bg-white border border-[#EAECEF] shadow-card text-[11px] font-semibold text-[#374151] hover:border-[#7C3AED] transition"
+            >
+              <span className={`w-2 h-2 rounded-full ${connectivityDot}`} />
+              <span>
+                {dictStatus.count > 0
+                  ? `Offline Dict · ${Math.round(dictStatus.count / 1000)}k`
+                  : 'Indexing Dict...'}
+              </span>
+            </button>
 
             {/* Connectivity Status Globe */}
             <button
@@ -711,6 +776,8 @@ export function App() {
         </aside>
       </div>
     </div>
+    <WordLookupPopover />
+    </DisplayContext.Provider>
   );
 }
 

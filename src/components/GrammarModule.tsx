@@ -13,6 +13,7 @@ import { GRAMMAR_CATEGORIES, TOCFL_BANDS } from '../data/grammarData';
 import { speakZhTw } from '../utils/speech';
 import { db, logActivity } from '../db/db';
 import { generateMoreGrammarHybrid } from '../utils/ai';
+import { HanziText } from './HanziText';
 
 interface GrammarModuleProps {
   grammar: GrammarItem[];
@@ -230,7 +231,9 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
                     </span>
                   )}
                 </div>
-                <h3 className="text-lg font-bold text-[#111827] mt-1.5">{g.pattern}</h3>
+                <h3 className="text-lg font-bold text-[#111827] mt-1.5 leading-loose">
+                  <HanziText text={g.pattern} surface="light" size="md" />
+                </h3>
                 <p className="text-xs text-[#6B7280]">{g.meaning}</p>
               </div>
               <div className="flex items-center gap-2">
@@ -255,8 +258,8 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
             </div>
 
             {/* Color-coded Formula */}
-            <div className="px-4 py-2.5 rounded-xl bg-[#F3F0FF] border border-[#E5DCFF] font-mono text-sm font-semibold text-[#5B21B6]">
-              {g.formula}
+            <div className="px-4 py-2.5 rounded-xl bg-[#F3F0FF] border border-[#E5DCFF] text-sm font-semibold text-[#5B21B6]">
+              <HanziText text={g.formula} surface="light" size="sm" />
             </div>
 
             {/* Don't Say vs Say Instead */}
@@ -295,19 +298,15 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
               {g.examples.map((ex, i) => (
                 <div key={i} className="flex items-start justify-between gap-3 text-xs">
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-[#111827] text-sm">{ex.zh}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <HanziText text={ex.zh} surface="light" size="sm" interactive />
                       {ex.isStem && (
                         <span className="px-1.5 py-0.5 rounded bg-[#F3F0FF] text-[#7C3AED] text-[10px] font-bold">
                           STEM
                         </span>
                       )}
                     </div>
-                    <p className="text-[#6B7280] mt-0.5">
-                      {ex.pinyin}
-                      {ex.zhuyin ? ` · ${ex.zhuyin}` : ''}
-                    </p>
-                    <p className="text-[#374151]">{ex.en}</p>
+                    <p className="text-[#374151] mt-0.5">{ex.en}</p>
                   </div>
                   <button
                     onClick={() => speakZhTw(ex.zh, settings.ttsRate)}

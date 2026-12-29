@@ -14,6 +14,8 @@ import { RubyText } from './RubyText';
 import { speakZhTw } from '../utils/speech';
 import { stripToneMarks, TAIWAN_SWAP_RULES } from '../utils/zhTw';
 import { addVocabToSrs, computeNextSm2, db, logActivity } from '../db/db';
+import { searchUnifiedOfflineDict } from '../db/offlineDictService';
+import { HanziText } from './HanziText';
 
 interface DictionarySrsModuleProps {
   vocab: VocabItem[];
@@ -79,6 +81,12 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
     });
   }, [vocab, band, domain, effectiveQuery, redirectMatch]);
 
+  const cedictFallbackHits = useMemo(() => {
+    if (!effectiveQuery || band !== 'ALL' || domain !== 'ALL') return [];
+    const curatedSet = new Set(filteredVocab.map((v) => v.hanzi));
+    return searchUnifiedOfflineDict(redirectMatch ? redirectMatch.taiwan : effectiveQuery, vocab, 40)
+      .filter((h) => !curatedSet.has(h.hanzi));
+  }, [effectiveQuery, band, domain, filteredVocab, vocab, redirectMatch]);
   const dueCards = useMemo(
     () => srsCards.filter((c) => c.dueAt <= Date.now()).sort((a, b) => a.dueAt - b.dueAt),
     [srsCards]
@@ -273,9 +281,9 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
                   {item.examples[0] && (
                     <div className="mt-3 pt-3 border-t border-[#F1F3F5] space-y-1">
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-xs font-medium text-[#111827] leading-relaxed">
-                          {item.examples[0].zh}
-                        </p>
+                        <div className="leading-loose">
+                          <HanziText text={item.examples[0].zh} surface="light" size="xs" interactive />
+                        </div>
                         <button
                           onClick={() => speakZhTw(item.examples[0].zh, settings.ttsRate)}
                           className="p-1 rounded-lg hover:bg-[#F3F0FF] text-[#6B7280] hover:text-[#7C3AED] shrink-0"
@@ -316,7 +324,37 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
               </div>
             );
           })}
-          {filteredVocab.length === 0 && (
+          {cedictFallbackHits.map((hit) => (
+            <div
+              key={`cedict-${hit.hanzi}`}
+              className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 flex flex-col justify-between gap-3 hover:border-[#7C3AED]/40 transition"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <HanziText text={hit.hanzi} pinyinOverride={hit.pinyin} surface="light" size="lg" />
+                  <p className="text-sm font-semibold text-[#111827] mt-1.5">{hit.en}</p>
+                </div>
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#F3F4F8] text-[#6B7280] shrink-0">
+                  {hit.sourceBadge}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  onClick={() => speakZhTw(hit.hanzi, settings.ttsRate)}
+                  className="px-3 py-1.5 rounded-xl bg-[#F3F4F8] hover:bg-[#EAECEF] text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5"
+                >
+                  <Volume2 className="w-3.5 h-3.5" /> Listen
+                </button>
+                <button
+                  onClick={() => onAddCharsToPdf(hit.hanzi)}
+                  className="px-3 py-1.5 rounded-xl border border-[#EAECEF] hover:border-[#7C3AED] hover:text-[#7C3AED] text-xs font-semibold text-[#374151] inline-flex items-center gap-1.5 ml-auto"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" /> + Hanzi PDF
+                </button>
+              </div>
+            </div>
+          ))}
+          {filteredVocab.length === 0 && cedictFallbackHits.length === 0 && (
             <div className="col-span-full bg-white rounded-2xl border border-[#EAECEF] p-10 text-center text-sm text-[#6B7280]">
               No matching Taiwan Traditional Chinese entries found. Try searching by Pinyin, English, or STEM domain.
             </div>

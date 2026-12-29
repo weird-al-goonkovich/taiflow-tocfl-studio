@@ -19,6 +19,7 @@ import {
 } from '../utils/speech';
 import { roleplayReplyHybrid } from '../utils/ai';
 import { logActivity } from '../db/db';
+import { HanziText } from './HanziText';
 
 interface SpeakingCoachModuleProps {
   conversations: ConversationScenario[];
@@ -220,8 +221,10 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
                   </span>
                   <span className="text-[10px] font-semibold text-[#7C3AED]">{c.domain}</span>
                 </div>
-                <div className="text-sm font-bold text-[#111827] mt-1">{c.title}</div>
-                <div className="text-[11px] text-[#6B7280]">{c.subtitle}</div>
+                <div className="mt-1.5 leading-loose">
+                  <HanziText text={c.title} surface="light" size="sm" />
+                </div>
+                <div className="text-[11px] text-[#6B7280] mt-0.5">{c.subtitle}</div>
               </button>
             ))}
           </div>
@@ -231,7 +234,9 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
             <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-lg font-bold text-[#111827]">{scenario.title}</h3>
+                  <h3 className="text-lg font-bold text-[#111827] leading-loose">
+                    <HanziText text={scenario.title} surface="light" size="lg" />
+                  </h3>
                   <p className="text-xs text-[#6B7280]">{scenario.setting}</p>
                 </div>
                 <div className="flex items-center gap-2 text-xs">
@@ -280,9 +285,10 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <span className="text-[11px] font-bold text-[#7C3AED] uppercase">{line.speaker}</span>
-                        <p className="text-sm font-bold text-[#111827] mt-0.5">{line.zh}</p>
-                        <p className="text-xs text-[#6B7280] mt-0.5">{line.pinyin}</p>
-                        <p className="text-xs text-[#374151]">{line.en}</p>
+                        <div className="mt-1 leading-loose">
+                          <HanziText text={line.zh} surface="light" size="md" interactive />
+                        </div>
+                        <p className="text-xs text-[#374151] mt-1">{line.en}</p>
                       </div>
                       <button
                         onClick={(e) => {
@@ -312,7 +318,9 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
                       </span>
                     )}
                   </div>
-                  <p className="text-base font-bold">{currentLine.zh}</p>
+                  <div className="leading-loose">
+                    <HanziText text={currentLine.zh} surface="dark" size="md" interactive />
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       onClick={() => speakZhTw(currentLine.zh, ttsSpeed)}
@@ -391,9 +399,14 @@ export const SpeakingCoachModule: React.FC<SpeakingCoachModuleProps> = ({
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <p className={`text-sm font-semibold ${hideText && m.role === 'assistant' ? 'blur-sm select-none' : ''}`}>
-                    {m.zh}
-                  </p>
+                  <div className={hideText && m.role === 'assistant' ? 'blur-sm select-none' : 'leading-loose'}>
+                    <HanziText
+                      text={m.zh}
+                      surface={m.role === 'user' ? 'dark' : 'light'}
+                      size="sm"
+                      interactive={!hideText}
+                    />
+                  </div>
                   {m.role === 'assistant' && (
                     <button onClick={() => speakZhTw(m.zh, ttsSpeed)} className="text-[#7C3AED] shrink-0">
                       <Volume2 className="w-4 h-4" />

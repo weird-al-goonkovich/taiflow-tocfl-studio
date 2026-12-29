@@ -19,6 +19,7 @@
     "dexie-react-hooks": "^1.1.7",
     "jspdf": "^2.5.2",
     "lucide-react": "^0.475.0",
+    "pinyin-pro": "^3.29.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "recharts": "^2.15.1"

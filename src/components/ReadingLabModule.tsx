@@ -12,6 +12,7 @@ import { TOCFL_BANDS } from '../data/grammarData';
 import { speakZhTw } from '../utils/speech';
 import { addVocabToSrs, logActivity } from '../db/db';
 import { isCjkChar } from '../utils/zhTw';
+import { HanziText } from './HanziText';
 
 interface ReadingLabModuleProps {
   readings: ReadingPassage[];
@@ -237,19 +238,11 @@ export const ReadingLabModule: React.FC<ReadingLabModuleProps> = ({
             )}
 
             {/* Interactive Text Body */}
-            <div className="text-base leading-9 font-serif text-[#111827] whitespace-pre-line select-text">
-              {Array.from(passage.content).map((ch, idx) =>
-                isCjkChar(ch) && !examMode ? (
-                  <span
-                    key={idx}
-                    onClick={() => handleTapChar(ch)}
-                    className="cursor-pointer hover:bg-[#F3F0FF] hover:text-[#7C3AED] rounded px-[1px] transition"
-                  >
-                    {ch}
-                  </span>
-                ) : (
-                  <React.Fragment key={idx}>{ch}</React.Fragment>
-                )
+            <div className="text-base leading-10 font-serif text-[#111827] whitespace-pre-line select-text">
+              {!examMode ? (
+                <HanziText text={passage.content} surface="light" size="md" interactive />
+              ) : (
+                passage.content
               )}
             </div>
 

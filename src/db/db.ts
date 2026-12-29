@@ -7,6 +7,7 @@ import type {
   GeneratedSentenceRecord,
   GrammarFixLog,
   GrammarItem,
+  OfflineDictEntry,
   OfflineQueueItem,
   ReadingPassage,
   SavedHanziSheet,
@@ -18,6 +19,10 @@ import { SEED_CHARS } from '../data/charMap';
 import { SEED_GRAMMAR } from '../data/grammarData';
 import { SEED_READINGS } from '../data/readingData';
 import { SEED_CONVERSATIONS } from '../data/conversationData';
+import { TAIWAN_PRONUNCIATION_OVERRIDES } from '../data/taiwanPronunciationOverrides';
+import { pinyinPhraseToZhuyin } from '../lib/pinyinToZhuyin';
+import { getInMemoryDictEntry, registerDictionaryEntries } from '../lib/offlineSegmenter';
+import { stripToneMarks } from '../utils/zhTw';
 
 export class TaiFlowDB extends Dexie {
   vocab!: Table<VocabItem, string>;
@@ -32,6 +37,7 @@ export class TaiFlowDB extends Dexie {
   hanziSheets!: Table<SavedHanziSheet, number>;
   offlineQueue!: Table<OfflineQueueItem, number>;
   settings!: Table<AppSettings, string>;
+  offlineDict!: Table<OfflineDictEntry, string>;
 
   constructor() {
     super('TaiFlowDB');
@@ -64,6 +70,23 @@ export class TaiFlowDB extends Dexie {
       hanziSheets: '++id, updatedAt',
       offlineQueue: '++id, status, type, createdAt',
       settings: 'id',
+    });
+
+    // Version 3: Safe additive upgrade for 120,000+ local CC-CEDICT offline dictionary
+    this.version(3).stores({
+      vocab: 'id, hanzi, level, domain, pinyin',
+      chars: 'char, pinyin',
+      grammar: 'id, level, category, pattern, mastered',
+      readings: 'id, level, domain',
+      conversations: 'id, level, domain',
+      srsCards: 'id, vocabId, dueAt, level, domain',
+      activities: '++id, kind, timestamp',
+      generatedSentences: '++id, level, createdAt',
+      grammarFixes: '++id, createdAt',
+      hanziSheets: '++id, updatedAt',
+      offlineQueue: '++id, status, type, createdAt',
+      settings: 'id',
+      offlineDict: 't, s, pn, firstChar',
     });
   }
 }
@@ -101,6 +124,29 @@ export function ensureSeeded(): Promise<void> {
       if (vocabCount < SEED_VOCAB.length) {
         await db.vocab.bulkPut(SEED_VOCAB);
       }
+
+      // Immediately register curated TOCFL/STEM entries + Taiwan overrides in memory for instant segmentation
+      registerDictionaryEntries(
+        SEED_VOCAB.map((v) => ({
+          t: v.hanzi,
+          p: v.pinyin,
+          z: v.zhuyin,
+          e: v.en,
+          level: v.level,
+          domain: v.domain,
+          textbook: v.textbook,
+        })),
+        true
+      );
+      registerDictionaryEntries(
+        Object.entries(TAIWAN_PRONUNCIATION_OVERRIDES).map(([t, p]) => ({
+          t,
+          p,
+          z: pinyinPhraseToZhuyin(p),
+          e: '',
+        })),
+        false
+      );
 
       const charCount = await db.chars.count();
       if (charCount < SEED_CHARS.length) {

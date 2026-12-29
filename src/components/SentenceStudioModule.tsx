@@ -5,6 +5,7 @@ import { TOCFL_BANDS } from '../data/grammarData';
 import { generateSentencesHybrid } from '../utils/ai';
 import { speakZhTw, startZhTwRecognition } from '../utils/speech';
 import { logActivity } from '../db/db';
+import { HanziText } from './HanziText';
 
 interface SentenceStudioModuleProps {
   grammar: GrammarItem[];
@@ -162,20 +163,24 @@ export const SentenceStudioModule: React.FC<SentenceStudioModuleProps> = ({
                 return (
                   <div key={slot.key} className="p-4 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] space-y-2.5">
                     <span className="text-xs font-bold text-[#7C3AED] uppercase">{slot.label}</span>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {slot.options.map((opt) => (
                         <button
                           key={opt}
                           onClick={() =>
                             setSlotValues((prev) => ({ ...prev, [`${activePattern.id}-${slot.key}`]: opt }))
                           }
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                          className={`px-3 py-2 rounded-xl text-xs font-semibold transition ${
                             currentVal === opt
                               ? 'bg-[#7C3AED] text-white shadow-sm'
                               : 'bg-white border border-[#EAECEF] text-[#374151] hover:border-[#7C3AED]'
                           }`}
                         >
-                          {opt}
+                          <HanziText
+                            text={opt}
+                            surface={currentVal === opt ? 'accent' : 'light'}
+                            size="sm"
+                          />
                         </button>
                       ))}
                     </div>
@@ -186,12 +191,18 @@ export const SentenceStudioModule: React.FC<SentenceStudioModuleProps> = ({
           )}
 
           <div className="p-5 rounded-2xl bg-[#171821] text-white flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <span className="text-[11px] uppercase tracking-wider text-[#A78BFA] font-semibold">
-                Assembled Taiwanese Sentence
+            <div className="space-y-1.5">
+              <span className="text-[11px] uppercase tracking-wider text-[#A78BFA] font-semibold block">
+                Assembled Taiwanese Sentence (Tap any word for offline dictionary)
               </span>
-              <p className="text-2xl font-bold mt-1">{builtSlotSentence}</p>
-              <p className="text-xs text-slate-300 mt-1">{activePattern?.formula}</p>
+              <div className="pt-1">
+                <HanziText text={builtSlotSentence} surface="dark" size="xl" interactive />
+              </div>
+              {activePattern?.formula && (
+                <div className="text-xs text-slate-300 pt-1">
+                  <HanziText text={activePattern.formula} surface="dark" size="xs" />
+                </div>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -337,7 +348,9 @@ export const SentenceStudioModule: React.FC<SentenceStudioModuleProps> = ({
                   className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 space-y-2"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <p className="text-base font-bold text-[#111827] leading-relaxed">{s.zh}</p>
+                    <div className="leading-loose">
+                      <HanziText text={s.zh} surface="light" size="md" interactive />
+                    </div>
                     <button
                       onClick={() => speakZhTw(s.zh, settings.ttsRate)}
                       className="p-2 rounded-xl bg-[#F3F0FF] text-[#7C3AED] hover:bg-[#7C3AED] hover:text-white transition shrink-0"

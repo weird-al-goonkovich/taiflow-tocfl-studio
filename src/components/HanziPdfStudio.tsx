@@ -2,14 +2,19 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   CheckCircle2,
   Download,
+  Plus,
   Printer,
   Save,
+  Scissors,
+  Search,
+  Shuffle,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { AppSettings, CharEntry, HanziPdfRow, SrsCard, VocabItem } from '../types';
+import type { AppSettings, CharEntry, HanziPdfRow, SrsCard, TocflBand, VocabItem } from '../types';
 import {
   buildA4VectorHtml,
   COLS_PER_ROW,
@@ -20,7 +25,11 @@ import {
   ROWS_PER_PAGE,
 } from '../utils/hanziPdfEngine';
 import { db, logActivity } from '../db/db';
+import { lookupWordOffline, searchUnifiedOfflineDict, type UnifiedDictHit } from '../db/offlineDictService';
+import { getPhrasePinyinAndZhuyinOffline } from '../lib/annotateHanzi';
 import { lookupRareCharHybrid } from '../utils/ai';
+import { HanziText } from './HanziText';
+import { TOCFL_BANDS } from '../data/grammarData';
 
 interface HanziPdfStudioProps {
   charMap: Record<string, CharEntry>;
@@ -31,28 +40,35 @@ interface HanziPdfStudioProps {
   onConsumeInjected?: () => void;
 }
 
-const DEFAULT_STEM_PHRASES = '半導體, 晶圓, 微影, 蝕刻, 良率, 電晶體, 量子力學, 微積分';
-
-const QUICK_DECKS = [
-  {
-    label: '8 STEM Phrases (Word-per-Row)',
-    text: DEFAULT_STEM_PHRASES,
-  },
-  {
-    label: '24 Semiconductor & Physics Words',
-    text: '半導體, 晶圓, 晶片, 製程, 微影, 曝光, 蝕刻, 薄膜沉積, 光罩, 封裝測試, 良率, 電晶體, 閘極, 能隙, 摻雜, 無塵室, 晶圓代工, 量子力學, 電磁學, 熱力學, 折射率, 穿隧效應, 矩陣, 微積分',
-  },
-  {
-    label: '28 Words (2-Page Auto-Pagination)',
-    text: '半導體, 晶圓, 晶片, 製程, 微影, 曝光, 蝕刻, 薄膜沉積, 光罩, 封裝測試, 良率, 電晶體, 閘極, 能隙, 摻雜, 無塵室, 晶圓代工, 量子力學, 電磁學, 熱力學, 折射率, 穿隧效應, 矩陣, 微積分, 特徵值, 特徵向量, 傅立葉轉換, 偏微分方程',
-  },
-  {
-    label: 'TOCFL A1 Taiwan Daily',
-    text: '台灣, 台北, 捷運, 便當, 珍珠奶茶, 悠遊卡, 超商, 發票, 載具, 早餐店, 不好意思, 麻煩你',
-  },
+const DEFAULT_STEM_WORDS = [
+  '半導體',
+  '晶圓',
+  '微影',
+  '蝕刻',
+  '良率',
+  '電晶體',
+  '能隙',
+  '量子力學',
+  '微積分',
+  '矩陣',
 ];
 
-// Canonical A4 preview pixel dimensions at 96 DPI (210mm x 297mm)
+type PickerCategory =
+  | 'ALL'
+  | 'TOCFL'
+  | 'Semiconductor'
+  | 'Physics'
+  | 'Math'
+  | 'TEXTBOOK'
+  | 'SRS';
+
+const BOOK_TO_BAND: Record<number, TocflBand> = {
+  1: 'A1',
+  2: 'A2',
+  3: 'B1',
+  4: 'B2',
+};
+
 const A4_PREVIEW_W = 794;
 const A4_PREVIEW_H = 1123;
 
@@ -64,12 +80,24 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
   injectedChars,
   onConsumeInjected,
 }) => {
-  const [title, setTitle] = useState('TaiFlow 台流中文 · STEM & TOCFL 24×20');
+  const [builderTab, setBuilderTab] = useState<'picker' | 'manual'>('picker');
+  const [title, setTitle] = useState('TaiFlow 台流中文 · Semiconductor & STEM 24×20');
   const [tag, setTag] = useState('TOCFL B2–C2 · STEM');
+
+  // Picker state
+  const [pickerQuery, setPickerQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [pickerCat, setPickerCat] = useState<PickerCategory>('ALL');
+  const [tocflSubBand, setTocflSubBand] = useState<TocflBand>('B1');
+  const [textbookNum, setTextbookNum] = useState<number>(1);
+
+  // Manual tab state
   const [inputMode, setInputMode] = useState<'phrase' | 'char'>('phrase');
-  const [rawInput, setRawInput] = useState(DEFAULT_STEM_PHRASES);
+  const [rawInput, setRawInput] = useState(DEFAULT_STEM_WORDS.join(', '));
   const [removeDuplicates, setRemoveDuplicates] = useState(true);
   const [stripPunctuation, setStripPunctuation] = useState(true);
+
+  // Sheet layout controls
   const [traceCount, setTraceCount] = useState(2);
   const [meaningSide, setMeaningSide] = useState<'right' | 'left'>('right');
   const [pinyinMode, setPinyinMode] = useState<'first-only' | 'all-guides'>('first-only');
@@ -80,6 +108,12 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Debounce picker search for ultra-smooth 123k offline querying
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(pickerQuery), 120);
+    return () => clearTimeout(t);
+  }, [pickerQuery]);
+
   // Responsive A4 preview scaling via ResizeObserver (Zero horizontal clipping!)
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
   const [previewScale, setPreviewScale] = useState(0.66);
@@ -89,9 +123,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     if (!el) return;
     const updateScale = () => {
       const avail = el.clientWidth - 4;
-      if (avail > 0) {
-        setPreviewScale(Math.min(1, avail / A4_PREVIEW_W));
-      }
+      if (avail > 0) setPreviewScale(Math.min(1, avail / A4_PREVIEW_W));
     };
     updateScale();
     const ro = new ResizeObserver(updateScale);
@@ -99,162 +131,213 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Build whole-word lookup map from the full Dictionary + STEM vocab database
-  const vocabByHanzi = useMemo(() => {
-    const map = new Map<string, VocabItem>();
-    for (const v of vocab) {
-      map.set(v.hanzi, v);
-    }
-    return map;
-  }, [vocab]);
+  const flash = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2600);
+  };
 
-  const lookupPhraseData = (phrase: string): { pinyin: string; zhuyin: string; meaning: string } => {
-    // 1. Exact whole-word/phrase match in full Dictionary + STEM vocab DB
-    const exactVocab = vocabByHanzi.get(phrase);
-    if (exactVocab) {
+  const makeRowForPhrase = (phrase: string, override?: Partial<HanziPdfRow>): HanziPdfRow => {
+    const hit = lookupWordOffline(phrase, vocab);
+    if (hit) {
       return {
-        pinyin: exactVocab.pinyin,
-        zhuyin: exactVocab.zhuyin,
-        meaning: exactVocab.en.split(';')[0].trim(),
+        id: `${phrase}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        char: hit.hanzi,
+        pinyin: override?.pinyin || hit.pinyin,
+        zhuyin: override?.zhuyin || hit.zhuyin,
+        meaning: override?.meaning || hit.en.split(';')[0].trim(),
       };
     }
-
-    // 2. Single-character exact match in charMap
     const chars = Array.from(phrase);
     if (chars.length === 1 && charMap[chars[0]]) {
-      const hit = charMap[chars[0]];
+      const c = charMap[chars[0]];
       return {
-        pinyin: hit.pinyin,
-        zhuyin: hit.zhuyin,
-        meaning: hit.meaning,
+        id: `${phrase}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        char: phrase,
+        pinyin: override?.pinyin || c.pinyin,
+        zhuyin: override?.zhuyin || c.zhuyin,
+        meaning: override?.meaning || c.meaning,
       };
     }
-
-    // 3. Multi-character custom phrase: compose per-character Pinyin & Zhuyin accurately
-    const pyParts = chars.map((c) => charMap[c]?.pinyin || '');
-    const zyParts = chars.map((c) => charMap[c]?.zhuyin || '');
+    const auto = getPhrasePinyinAndZhuyinOffline(phrase);
     return {
-      pinyin: pyParts.join(' ').trim(),
-      zhuyin: zyParts.join(' ').trim(),
-      meaning: '',
+      id: `${phrase}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      char: phrase,
+      pinyin: override?.pinyin || auto.pinyin,
+      zhuyin: override?.zhuyin || auto.zhuyin,
+      meaning: override?.meaning || '',
     };
   };
 
-  const buildRowsFromInput = (
-    text: string,
-    mode: 'phrase' | 'char' = inputMode,
-    dedup = removeDuplicates,
-    strip = stripPunctuation,
-    existingRows: HanziPdfRow[] = []
-  ): HanziPdfRow[] => {
-    const entries = parseHanziEntries(text, {
-      mode,
-      removeDuplicates: dedup,
-      stripPunctuation: strip,
-    });
-    const prevByWord = new Map(existingRows.map((r) => [r.char, r]));
-    return entries.map((word, idx) => {
-      const existing = prevByWord.get(word);
-      if (existing) return { ...existing, id: `${word}-${idx}` };
-      const lookedUp = lookupPhraseData(word);
-      return {
-        id: `${word}-${idx}`,
-        char: word,
-        pinyin: lookedUp.pinyin,
-        zhuyin: lookedUp.zhuyin,
-        meaning: lookedUp.meaning,
-      };
-    });
-  };
-
   const [rows, setRows] = useState<HanziPdfRow[]>(() =>
-    buildRowsFromInput(DEFAULT_STEM_PHRASES, 'phrase', true, true)
+    DEFAULT_STEM_WORDS.map((w) => makeRowForPhrase(w))
   );
 
-  // Refresh auto-lookup when vocab finishes loading from IndexedDB
+  // Backfill meanings once vocab/offlineDict finishes loading
   useEffect(() => {
     if (vocab.length === 0) return;
     setRows((prev) =>
       prev.map((r) => {
         if (r.meaning && r.pinyin) return r;
-        const lookedUp = lookupPhraseData(r.char);
+        const hit = lookupWordOffline(r.char, vocab);
+        if (!hit) return r;
         return {
           ...r,
-          pinyin: r.pinyin || lookedUp.pinyin,
-          zhuyin: r.zhuyin || lookedUp.zhuyin,
-          meaning: r.meaning || lookedUp.meaning,
+          pinyin: r.pinyin || hit.pinyin,
+          zhuyin: r.zhuyin || hit.zhuyin,
+          meaning: r.meaning || hit.en.split(';')[0].trim(),
         };
       })
     );
-  }, [vocabByHanzi]);
+  }, [vocab]);
 
-  // Handle whole word/phrase sent from Dictionary / Reading Lab / STEM Hub
+  // Handle whole word/phrase injected from Dictionary / Reading / STEM Hub / Word Popover
   useEffect(() => {
     if (injectedChars) {
-      const trimmed = injectedChars.trim();
-      const separator = inputMode === 'phrase' && rawInput.trim().length > 0 ? ', ' : '';
-      const combined = `${rawInput.trim()}${separator}${trimmed}`;
-      setRawInput(combined);
-      setRows((prev) => buildRowsFromInput(combined, inputMode, removeDuplicates, stripPunctuation, prev));
-      setToast(`Added 「${trimmed}」 as a row in A4 Hanzi PDF Studio!`);
-      setTimeout(() => setToast(null), 2600);
+      const entries = parseHanziEntries(injectedChars, {
+        mode: 'phrase',
+        removeDuplicates: true,
+        stripPunctuation: true,
+      });
+      setRows((prev) => {
+        const existing = new Set(prev.map((r) => r.char));
+        const additions = entries
+          .filter((e) => !existing.has(e))
+          .map((e) => makeRowForPhrase(e));
+        return [...prev, ...additions];
+      });
+      flash(`Added 「${injectedChars.slice(0, 24)}」 to A4 Hanzi Sheet!`);
       onConsumeInjected?.();
     }
   }, [injectedChars]);
 
-  const syncFromInput = (
+  const rowCharSet = useMemo(() => new Set(rows.map((r) => r.char)), [rows]);
+
+  // Browsable & searchable candidate list for Tab 1 (Dictionary Picker & Decks)
+  const pickerHits = useMemo((): UnifiedDictHit[] => {
+    if (debouncedQuery.trim()) {
+      return searchUnifiedOfflineDict(debouncedQuery, vocab, 60);
+    }
+
+    if (pickerCat === 'SRS') {
+      return srsCards.map((c) => ({
+        hanzi: c.hanzi,
+        pinyin: c.pinyin,
+        zhuyin: c.zhuyin,
+        en: c.en,
+        sourceBadge: `SRS · ${c.level}`,
+        level: c.level,
+        domain: c.domain,
+      }));
+    }
+
+    let pool = vocab;
+    if (pickerCat === 'TOCFL') {
+      pool = vocab.filter((v) => v.level === tocflSubBand);
+    } else if (pickerCat === 'Semiconductor' || pickerCat === 'Physics' || pickerCat === 'Math') {
+      pool = vocab.filter((v) => v.domain === pickerCat);
+    } else if (pickerCat === 'TEXTBOOK') {
+      const mappedBand = BOOK_TO_BAND[textbookNum] || 'A1';
+      pool = vocab.filter((v) => v.level === mappedBand);
+    }
+
+    return pool.slice(0, 80).map((v) => ({
+      hanzi: v.hanzi,
+      pinyin: v.pinyin,
+      zhuyin: v.zhuyin,
+      en: v.en,
+      sourceBadge:
+        pickerCat === 'TEXTBOOK'
+          ? `Book ${textbookNum} · ${v.level}`
+          : `${v.level} · ${v.domain}`,
+      level: v.level,
+      domain: v.domain,
+      vocabItem: v,
+    }));
+  }, [debouncedQuery, pickerCat, tocflSubBand, textbookNum, vocab, srsCards]);
+
+  const handleToggleHit = (hit: UnifiedDictHit) => {
+    if (rowCharSet.has(hit.hanzi)) {
+      setRows((prev) => prev.filter((r) => r.char !== hit.hanzi));
+    } else {
+      const newRow: HanziPdfRow = {
+        id: `${hit.hanzi}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        char: hit.hanzi,
+        pinyin: hit.pinyin,
+        zhuyin: hit.zhuyin,
+        meaning: hit.en.split(';')[0].trim(),
+      };
+      setRows((prev) => [...prev, newRow]);
+    }
+  };
+
+  const handleFillOnePage = () => {
+    const needed = Math.max(0, ROWS_PER_PAGE - rows.length);
+    if (needed === 0) {
+      flash('Page 1 already has 24 rows! Clear or use Shuffle 24 to replace.');
+      return;
+    }
+    const additions: HanziPdfRow[] = [];
+    const used = new Set(rows.map((r) => r.char));
+    for (const hit of pickerHits) {
+      if (additions.length >= needed) break;
+      if (used.has(hit.hanzi)) continue;
+      used.add(hit.hanzi);
+      additions.push({
+        id: `${hit.hanzi}-${Date.now()}-${additions.length}`,
+        char: hit.hanzi,
+        pinyin: hit.pinyin,
+        zhuyin: hit.zhuyin,
+        meaning: hit.en.split(';')[0].trim(),
+      });
+    }
+    setRows((prev) => [...prev, ...additions]);
+    flash(`Filled +${additions.length} whole words (total ${rows.length + additions.length} / 24)!`);
+  };
+
+  const handleShuffle24 = () => {
+    const shuffled = [...pickerHits].sort(() => Math.random() - 0.5).slice(0, ROWS_PER_PAGE);
+    setRows(
+      shuffled.map((hit, idx) => ({
+        id: `${hit.hanzi}-${Date.now()}-${idx}`,
+        char: hit.hanzi,
+        pinyin: hit.pinyin,
+        zhuyin: hit.zhuyin,
+        meaning: hit.en.split(';')[0].trim(),
+      }))
+    );
+    setPreviewPage(0);
+    flash(`Loaded ${shuffled.length} shuffled words from active deck!`);
+  };
+
+  const handleManualApply = (
     text: string,
     mode = inputMode,
     dedup = removeDuplicates,
     strip = stripPunctuation
   ) => {
     setRawInput(text);
-    setRows((prev) => buildRowsFromInput(text, mode, dedup, strip, prev));
+    const entries = parseHanziEntries(text, { mode, removeDuplicates: dedup, stripPunctuation: strip });
+    setRows((prev) => {
+      const prevMap = new Map(prev.map((r) => [r.char, r]));
+      return entries.map((w, idx) => {
+        const ex = prevMap.get(w);
+        if (ex) return { ...ex, id: `${w}-${idx}` };
+        return makeRowForPhrase(w);
+      });
+    });
     setPreviewPage(0);
   };
 
-  const handleModeSwitch = (nextMode: 'phrase' | 'char') => {
-    setInputMode(nextMode);
-    setTraceCount(nextMode === 'phrase' ? 2 : 3);
-    syncFromInput(rawInput, nextMode, removeDuplicates, stripPunctuation);
-  };
-
-  const pages = useMemo(() => paginateHanziRows(rows, fillBlankRows), [rows, fillBlankRows]);
-  const safePageIdx = Math.min(previewPage, Math.max(0, pages.length - 1));
-  const currentPreviewRows = pages[safePageIdx] || [];
-
-  const handleLoadDueSrs = () => {
-    const srsText = srsCards.map((c) => c.hanzi).join(', ');
-    syncFromInput(srsText || DEFAULT_STEM_PHRASES, inputMode);
-    setTitle('TaiFlow · Due SRS Flashcard Writing Sheet');
-    setTag('SRS Deck');
-  };
-
-  const handleAutoFillRare = async () => {
-    const missing = rows.filter((r) => !r.pinyin || !r.meaning);
-    if (missing.length === 0) {
-      setToast('All rows already have Pinyin & Meaning filled!');
-      setTimeout(() => setToast(null), 2200);
-      return;
-    }
-    let filled = 0;
-    const updated = [...rows];
-    for (let i = 0; i < updated.length; i++) {
-      if (!updated[i].pinyin || !updated[i].meaning) {
-        const res = await lookupRareCharHybrid(updated[i].char, settings);
-        if (res) {
-          updated[i] = { ...updated[i], pinyin: res.pinyin, zhuyin: res.zhuyin, meaning: res.meaning };
-          filled++;
-        }
-      }
-    }
-    setRows(updated);
-    setToast(
-      filled > 0
-        ? `Auto-filled ${filled} entry(s) and cached offline!`
-        : 'Offline mode: edit missing cells inline or add a Gemini/Ollama key in Settings.'
-    );
-    setTimeout(() => setToast(null), 3000);
+  const handleSplitRow = (idx: number) => {
+    const target = rows[idx];
+    if (!target) return;
+    const chars = Array.from(target.char);
+    if (chars.length <= 1) return;
+    const splitRows = chars.map((ch) => makeRowForPhrase(ch));
+    const next = [...rows];
+    next.splice(idx, 1, ...splitRows);
+    setRows(next);
+    flash(`Split 「${target.char}」 into ${splitRows.length} character rows.`);
   };
 
   const handleMoveRow = (idx: number, dir: -1 | 1) => {
@@ -265,30 +348,45 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     setRows(next);
   };
 
-  const handleSaveSheet = async () => {
-    await db.hanziSheets.add({
-      title,
-      tag,
-      rows,
-      traceCount,
-      meaningSide,
-      pinyinMode,
-      showZhuyin,
-      fillBlankRows,
-      inputMode,
-      showPhraseDividers,
-      updatedAt: Date.now(),
-    });
-    await logActivity({
-      title: `Saved A4 Sheet · ${rows.length} Rows`,
-      category: title.slice(0, 24),
-      metric: `${rows.length} rows`,
-      kind: 'pdf',
-      xp: 20,
-    });
-    setToast('Saved A4 Hanzi worksheet to offline IndexedDB!');
-    setTimeout(() => setToast(null), 2500);
+  const handleAutoFillRare = async () => {
+    const missing = rows.filter((r) => !r.pinyin || !r.meaning);
+    if (missing.length === 0) {
+      flash('All rows already have Pinyin & Meaning filled!');
+      return;
+    }
+    let filled = 0;
+    const updated = [...rows];
+    for (let i = 0; i < updated.length; i++) {
+      if (!updated[i].pinyin || !updated[i].meaning) {
+        const hit = lookupWordOffline(updated[i].char, vocab);
+        if (hit) {
+          updated[i] = {
+            ...updated[i],
+            pinyin: updated[i].pinyin || hit.pinyin,
+            zhuyin: updated[i].zhuyin || hit.zhuyin,
+            meaning: updated[i].meaning || hit.en.split(';')[0].trim(),
+          };
+          filled++;
+        } else {
+          const res = await lookupRareCharHybrid(updated[i].char, settings);
+          if (res) {
+            updated[i] = { ...updated[i], pinyin: res.pinyin, zhuyin: res.zhuyin, meaning: res.meaning };
+            filled++;
+          }
+        }
+      }
+    }
+    setRows(updated);
+    flash(
+      filled > 0
+        ? `Auto-filled ${filled} entry(s) offline!`
+        : 'All offline entries checked — edit any custom meaning inline.'
+    );
   };
+
+  const pages = useMemo(() => paginateHanziRows(rows, fillBlankRows), [rows, fillBlankRows]);
+  const safePageIdx = Math.min(previewPage, Math.max(0, pages.length - 1));
+  const currentPreviewRows = pages[safePageIdx] || [];
 
   const sheetConfig = {
     title,
@@ -303,6 +401,18 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     showPhraseDividers,
   };
 
+  const handleSaveSheet = async () => {
+    await db.hanziSheets.add({ ...sheetConfig, updatedAt: Date.now() });
+    await logActivity({
+      title: `Saved A4 Sheet · ${rows.length} Words`,
+      category: title.slice(0, 24),
+      metric: `${rows.length} rows`,
+      kind: 'pdf',
+      xp: 20,
+    });
+    flash('Saved A4 Hanzi worksheet to offline IndexedDB!');
+  };
+
   const handleDownloadPdf = async () => {
     setExporting(true);
     try {
@@ -310,17 +420,14 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
         const html = buildA4VectorHtml(sheetConfig);
         const safeName = `${(title || 'TaiFlow-Hanzi-24x20').replace(/[^\w\u4e00-\u9fff-]+/g, '_')}.pdf`;
         const res = await window.electronAPI.exportA4Pdf({ html, defaultFileName: safeName });
-        if (res?.filePath) {
-          setToast(`Saved native macOS vector A4 PDF: ${res.filePath}`);
-        } else if (res?.error) {
-          setToast(`Export error: ${res.error}`);
-        }
+        if (res?.filePath) flash(`Saved native macOS vector A4 PDF: ${res.filePath}`);
+        else if (res?.error) flash(`Export error: ${res.error}`);
       } else {
         await downloadBrowserA4Pdf(sheetConfig);
-        setToast(`Downloaded 300-DPI A4 PDF (${pages.length} page${pages.length > 1 ? 's' : ''})!`);
+        flash(`Downloaded 300-DPI A4 PDF (${pages.length} page${pages.length > 1 ? 's' : ''})!`);
       }
       await logActivity({
-        title: `A4 PDF Export · ${rows.length} Rows`,
+        title: `A4 PDF Export · ${rows.length} Words`,
         category: `24×20 Tianzige · ${pages.length}p`,
         metric: `${rows.length} rows`,
         kind: 'pdf',
@@ -328,7 +435,6 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
       });
     } finally {
       setExporting(false);
-      setTimeout(() => setToast(null), 3500);
     }
   };
 
@@ -347,6 +453,8 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     }
   };
 
+  const page1Filled = Math.min(ROWS_PER_PAGE, rows.length);
+  const pageFillPct = Math.round((page1Filled / ROWS_PER_PAGE) * 100);
   const maxTraceSlider = inputMode === 'phrase' ? 4 : 8;
 
   return (
@@ -356,7 +464,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
         <div>
           <h2 className="text-xl font-bold text-[#111827]">A4 Hanzi Writing Practice PDF Studio (24×20)</h2>
           <p className="text-xs text-[#6B7280] mt-0.5">
-            Word &amp; Phrase-per-Row Tianzige (田字格) · Aligned Per-Box Pinyin · Whole-Word Ghost Traces · Single-Side Meaning
+            Offline 123k+ Dictionary Picker · 1 Whole Word/Phrase per Row · Aligned Per-Box Pinyin · Zero-Clipping A4 Export
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -390,97 +498,278 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* Left Controls & Inline Row Editor */}
+        {/* Left: 2-Tab Builder + Upgraded Phrase Row Editor */}
         <div className="xl:col-span-5 space-y-4">
-          <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 space-y-3.5">
-            {/* Phrase Mode vs Single Char Mode Toggle */}
+          <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 space-y-4">
+            {/* 2-Tab Header */}
             <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F3F4F8] border border-[#EAECEF]">
               <button
-                onClick={() => handleModeSwitch('phrase')}
-                className={`py-1.5 px-2 rounded-lg text-xs font-bold transition ${
-                  inputMode === 'phrase' ? 'bg-[#171821] text-white shadow-sm' : 'text-[#6B7280] hover:text-[#111827]'
+                onClick={() => setBuilderTab('picker')}
+                className={`py-2 px-2 rounded-lg text-xs font-bold transition ${
+                  builderTab === 'picker'
+                    ? 'bg-[#171821] text-white shadow-sm'
+                    : 'text-[#6B7280] hover:text-[#111827]'
                 }`}
               >
-                Word / Phrase (1/row)
+                Dictionary Picker &amp; Decks
               </button>
               <button
-                onClick={() => handleModeSwitch('char')}
-                className={`py-1.5 px-2 rounded-lg text-xs font-bold transition ${
-                  inputMode === 'char' ? 'bg-[#7C3AED] text-white shadow-sm' : 'text-[#6B7280] hover:text-[#111827]'
+                onClick={() => setBuilderTab('manual')}
+                className={`py-2 px-2 rounded-lg text-xs font-bold transition ${
+                  builderTab === 'manual'
+                    ? 'bg-[#7C3AED] text-white shadow-sm'
+                    : 'text-[#6B7280] hover:text-[#111827]'
                 }`}
               >
-                Single Character Mode
+                Custom Paste / Manual
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="text-[11px] font-semibold text-[#6B7280] block mb-1">Sheet Title</label>
+            {/* TAB 1: Offline Dictionary Picker & Decks (Default) */}
+            {builderTab === 'picker' && (
+              <div className="space-y-3">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#6B7280] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={pickerQuery}
+                    onChange={(e) => setPickerQuery(e.target.value)}
+                    placeholder="Search words by English, Pinyin, Zhuyin, or Hanzi (e.g. wafer, transistor, boba)..."
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-xs focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30"
+                  />
+                </div>
+
+                {/* Source / Category Filter Pills */}
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['ALL', 'All'],
+                      ['TOCFL', 'TOCFL A1–C2'],
+                      ['Semiconductor', '半導體'],
+                      ['Physics', '物理'],
+                      ['Math', '數學'],
+                      ['TEXTBOOK', '《來！學華語》'],
+                      ['SRS', `Due SRS (${srsCards.length})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => {
+                        setPickerCat(key);
+                        setPickerQuery('');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                        pickerCat === key && !pickerQuery
+                          ? 'bg-[#7C3AED] text-white'
+                          : 'bg-[#F3F4F8] text-[#374151] hover:bg-[#EAECEF]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Sub-filters for TOCFL or Textbook */}
+                {pickerCat === 'TOCFL' && !pickerQuery && (
+                  <div className="flex flex-wrap gap-1">
+                    {TOCFL_BANDS.map((b) => (
+                      <button
+                        key={b}
+                        onClick={() => setTocflSubBand(b)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                          tocflSubBand === b ? 'bg-[#171821] text-white' : 'bg-[#F8F9FB] text-[#6B7280]'
+                        }`}
+                      >
+                        {b}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {pickerCat === 'TEXTBOOK' && !pickerQuery && (
+                  <div className="flex items-center gap-1.5">
+                    {[1, 2, 3, 4].map((num) => (
+                      <button
+                        key={num}
+                        onClick={() => setTextbookNum(num)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                          textbookNum === num ? 'bg-[#171821] text-white' : 'bg-[#F8F9FB] text-[#6B7280]'
+                        }`}
+                      >
+                        Book {num} ({BOOK_TO_BAND[num]})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Batch Quick-Fill Toolbar */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <button
+                    onClick={handleFillOnePage}
+                    className="px-3 py-1.5 rounded-xl bg-[#171821] hover:bg-[#7C3AED] text-white text-[11px] font-semibold transition"
+                  >
+                    Fill 1 Page (24 Words)
+                  </button>
+                  <button
+                    onClick={handleShuffle24}
+                    className="px-3 py-1.5 rounded-xl bg-[#F3F0FF] hover:bg-[#E4DCFF] text-[#6C5CE7] text-[11px] font-semibold inline-flex items-center gap-1 transition"
+                  >
+                    <Shuffle className="w-3 h-3" /> Shuffle 24
+                  </button>
+                  <button
+                    onClick={() => {
+                      setRows([]);
+                      setPreviewPage(0);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl border border-[#EAECEF] hover:border-rose-300 text-rose-600 text-[11px] font-semibold ml-auto"
+                  >
+                    Clear All
+                  </button>
+                </div>
+
+                {/* Scrollable Dictionary Results */}
+                <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1 border-t border-[#F1F3F5] pt-2">
+                  {pickerHits.map((hit) => {
+                    const added = rowCharSet.has(hit.hanzi);
+                    return (
+                      <div
+                        key={`${hit.sourceBadge}-${hit.hanzi}`}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#F8F9FB] hover:bg-[#F3F0FF]/50 border border-[#EAECEF] transition"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <HanziText
+                              text={hit.hanzi}
+                              pinyinOverride={hit.pinyin}
+                              surface="light"
+                              size="sm"
+                            />
+                            <span className="px-1.5 py-0.5 rounded bg-white border border-[#EAECEF] text-[10px] font-bold text-[#6B7280] shrink-0">
+                              {hit.sourceBadge}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#6B7280] truncate mt-0.5">{hit.en}</p>
+                        </div>
+                        <button
+                          onClick={() => handleToggleHit(hit)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition ${
+                            added
+                              ? 'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]'
+                              : 'bg-[#171821] hover:bg-[#7C3AED] text-white'
+                          }`}
+                        >
+                          {added ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                          {added ? 'Added' : 'Add'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {pickerHits.length === 0 && (
+                    <p className="text-center text-xs text-[#6B7280] py-6">
+                      No offline matches found for &ldquo;{pickerQuery}&rdquo;.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: Custom Paste / Manual Input */}
+            {builderTab === 'manual' && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F3F4F8] border border-[#EAECEF]">
+                  <button
+                    onClick={() => {
+                      setInputMode('phrase');
+                      setTraceCount(2);
+                      handleManualApply(rawInput, 'phrase');
+                    }}
+                    className={`py-1.5 rounded-lg text-xs font-bold ${
+                      inputMode === 'phrase' ? 'bg-[#171821] text-white' : 'text-[#6B7280]'
+                    }`}
+                  >
+                    Word / Phrase (1/row)
+                  </button>
+                  <button
+                    onClick={() => {
+                      setInputMode('char');
+                      setTraceCount(3);
+                      handleManualApply(rawInput, 'char');
+                    }}
+                    className={`py-1.5 rounded-lg text-xs font-bold ${
+                      inputMode === 'char' ? 'bg-[#7C3AED] text-white' : 'text-[#6B7280]'
+                    }`}
+                  >
+                    Single Character Mode
+                  </button>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-[#6B7280]">
+                      Paste Words / Phrases (comma or newline separated)
+                    </label>
+                    <button
+                      onClick={handleAutoFillRare}
+                      className="text-[11px] font-semibold text-[#7C3AED] hover:underline inline-flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3 h-3" /> Auto-Fill Offline
+                    </button>
+                  </div>
+                  <textarea
+                    value={rawInput}
+                    onChange={(e) => handleManualApply(e.target.value)}
+                    rows={3}
+                    placeholder="半導體, 晶圓, 微影, 蝕刻, 良率, 電晶體, 量子力學, 微積分"
+                    className="w-full p-3 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-sm font-hanzi focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30"
+                  />
+                </div>
+
+                <div className="flex gap-4 text-[11px] font-medium text-[#374151]">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={removeDuplicates}
+                      onChange={(e) => {
+                        setRemoveDuplicates(e.target.checked);
+                        handleManualApply(rawInput, inputMode, e.target.checked, stripPunctuation);
+                      }}
+                    />
+                    Remove Duplicates
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={stripPunctuation}
+                      onChange={(e) => {
+                        setStripPunctuation(e.target.checked);
+                        handleManualApply(rawInput, inputMode, removeDuplicates, e.target.checked);
+                      }}
+                    />
+                    Strip Punctuation
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* Compact Sheet Settings */}
+            <div className="pt-3 border-t border-[#F1F3F5] space-y-2.5 text-xs">
+              <div className="grid grid-cols-2 gap-2">
                 <input
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold"
+                  placeholder="Sheet Title"
+                  className="px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold"
                 />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-[#6B7280] block mb-1">TOCFL / STEM Tag</label>
                 <input
                   value={tag}
                   onChange={(e) => setTag(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold"
+                  placeholder="TOCFL / STEM Tag"
+                  className="px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold"
                 />
               </div>
-            </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-semibold text-[#6B7280]">
-                  {inputMode === 'phrase'
-                    ? `Words / Phrases (comma or newline separated · ${rows.length} rows → ${pages.length}p)`
-                    : `Single Characters (${rows.length} chars → ${pages.length}p)`}
-                </label>
-                <button
-                  onClick={handleAutoFillRare}
-                  className="text-[11px] font-semibold text-[#7C3AED] hover:underline inline-flex items-center gap-1"
-                >
-                  <Sparkles className="w-3 h-3" /> Auto-Fill Rare
-                </button>
-              </div>
-              <textarea
-                value={rawInput}
-                onChange={(e) => syncFromInput(e.target.value)}
-                rows={3}
-                placeholder="半導體, 晶圓, 微影, 蝕刻, 良率, 電晶體, 量子力學, 微積分"
-                className="w-full p-3 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-sm font-hanzi focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30"
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_DECKS.map((d) => (
-                <button
-                  key={d.label}
-                  onClick={() => {
-                    syncFromInput(d.text, inputMode);
-                    setTitle(`TaiFlow · ${d.label}`);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-[#F3F0FF] hover:bg-[#E4DCFF] text-[#6C5CE7] text-[11px] font-semibold transition"
-                >
-                  {d.label}
-                </button>
-              ))}
-              <button
-                onClick={handleLoadDueSrs}
-                className="px-2.5 py-1 rounded-lg bg-[#ECFDF5] hover:bg-emerald-100 text-[#059669] text-[11px] font-semibold"
-              >
-                Load Due SRS ({srsCards.length})
-              </button>
-            </div>
-
-            {/* Layout Sliders & Toggles */}
-            <div className="pt-3 border-t border-[#F1F3F5] space-y-3 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-[#374151]">
-                  {inputMode === 'phrase' ? 'Whole-Word Trace Repeats (0–4)' : 'Ghost Trace Boxes (0–8)'}
+                  Whole-Word Trace Repeats (0–{maxTraceSlider})
                 </span>
                 <div className="flex items-center gap-2">
                   <input
@@ -508,122 +797,128 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                   onClick={() => setPinyinMode(pinyinMode === 'first-only' ? 'all-guides' : 'first-only')}
                   className="px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] font-semibold text-[#111827]"
                 >
-                  Pinyin: <span className="text-[#7C3AED]">{pinyinMode === 'first-only' ? 'Ref Word Only' : 'All Guides'}</span>
+                  Pinyin: <span className="text-[#7C3AED]">{pinyinMode === 'first-only' ? 'Ref Word' : 'All Guides'}</span>
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-[11px] font-medium text-[#374151]">
+              <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] font-medium text-[#374151]">
                 <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={removeDuplicates}
-                    onChange={(e) => {
-                      setRemoveDuplicates(e.target.checked);
-                      syncFromInput(rawInput, inputMode, e.target.checked, stripPunctuation);
-                    }}
-                  />
-                  Remove Duplicates
+                  <input type="checkbox" checked={showZhuyin} onChange={(e) => setShowZhuyin(e.target.checked)} />
+                  Show Zhuyin (注音)
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={stripPunctuation}
-                    onChange={(e) => {
-                      setStripPunctuation(e.target.checked);
-                      syncFromInput(rawInput, inputMode, removeDuplicates, e.target.checked);
-                    }}
-                  />
-                  Strip Punctuation
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showZhuyin}
-                    onChange={(e) => setShowZhuyin(e.target.checked)}
-                  />
-                  Include Zhuyin (注音)
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={fillBlankRows}
-                    onChange={(e) => setFillBlankRows(e.target.checked)}
-                  />
+                  <input type="checkbox" checked={fillBlankRows} onChange={(e) => setFillBlankRows(e.target.checked)} />
                   Fill Blank 24×20 Grids
                 </label>
-                <label className="flex items-center gap-1.5 cursor-pointer col-span-2">
+                <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={showPhraseDividers}
                     onChange={(e) => setShowPhraseDividers(e.target.checked)}
                   />
-                  Show Subtle Phrase Group Dividers (every L boxes)
+                  Phrase Dividers
                 </label>
               </div>
             </div>
           </div>
 
-          {/* Inline Row Editor */}
-          <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#111827] uppercase tracking-wider">
-                Inline Row Editor ({rows.length} rows)
-              </h3>
-              <span className="text-[11px] text-[#6B7280]">Up to {ROWS_PER_PAGE} rows / page</span>
-            </div>
-            <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
-              {rows.map((r, idx) => (
+          {/* Upgraded Phrase-Aware Inline Row Editor */}
+          <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-4 space-y-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-[#111827] uppercase tracking-wider">
+                  Inline Phrase Row Editor
+                </h3>
+                <span className="text-[11px] font-semibold text-[#6C5CE7]">
+                  24 rows / page · {page1Filled} / 24 filled (Page {safePageIdx + 1} of {pages.length})
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[#F3F4F8] overflow-hidden">
                 <div
-                  key={r.id}
-                  className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF]"
-                >
-                  <span className="w-5 text-[10px] font-bold text-[#6B7280] text-center">{idx + 1}</span>
-                  <span className="px-2 h-7 rounded-lg bg-white border border-[#EAECEF] flex items-center justify-center font-hanzi font-bold text-xs text-[#111827] shrink-0">
-                    {r.char}
-                  </span>
-                  <input
-                    value={r.pinyin}
-                    onChange={(e) => {
-                      const next = [...rows];
-                      next[idx] = { ...r, pinyin: e.target.value };
-                      setRows(next);
-                    }}
-                    placeholder="Pinyin"
-                    className="w-24 px-2 py-1 rounded-lg bg-white border border-[#EAECEF] text-[11px]"
-                  />
-                  <input
-                    value={r.meaning}
-                    onChange={(e) => {
-                      const next = [...rows];
-                      next[idx] = { ...r, meaning: e.target.value };
-                      setRows(next);
-                    }}
-                    placeholder="Whole word meaning"
-                    className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white border border-[#EAECEF] text-[11px]"
-                  />
-                  <button
-                    onClick={() => handleMoveRow(idx, -1)}
-                    className="p-1 text-[#6B7280] hover:text-[#111827]"
-                    title="Move up"
+                  className="h-full rounded-full bg-gradient-to-r from-[#7C3AED] to-[#10B981] transition-all"
+                  style={{ width: `${pageFillPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+              {rows.map((r, idx) => {
+                const isMulti = Array.from(r.char).length > 1;
+                return (
+                  <div
+                    key={r.id}
+                    className="p-2 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] space-y-1.5"
                   >
-                    <ArrowUp className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => handleMoveRow(idx, 1)}
-                    className="p-1 text-[#6B7280] hover:text-[#111827]"
-                    title="Move down"
-                  >
-                    <ArrowDown className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => setRows(rows.filter((_, i) => i !== idx))}
-                    className="p-1 text-rose-500 hover:text-rose-700"
-                    title="Delete row"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-center gap-2">
+                      <span className="w-5 text-[10px] font-bold text-[#6B7280] text-center shrink-0">
+                        {idx + 1}
+                      </span>
+                      {/* Flexible Phrase Pill */}
+                      <span className="min-w-[96px] max-w-[160px] px-3 py-1.5 rounded-lg bg-white border border-[#EAECEF] font-hanzi font-bold text-sm text-[#111827] truncate shrink-0">
+                        {r.char}
+                      </span>
+                      {/* Widened Pinyin Input */}
+                      <input
+                        value={r.pinyin}
+                        onChange={(e) => {
+                          const next = [...rows];
+                          next[idx] = { ...r, pinyin: e.target.value };
+                          setRows(next);
+                        }}
+                        placeholder="Pinyin (space-separated)"
+                        className="min-w-[130px] flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#EAECEF] text-xs"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 pl-7">
+                      <input
+                        value={r.meaning}
+                        onChange={(e) => {
+                          const next = [...rows];
+                          next[idx] = { ...r, meaning: e.target.value };
+                          setRows(next);
+                        }}
+                        placeholder="Whole word English meaning..."
+                        className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-white border border-[#EAECEF] text-xs"
+                      />
+                      {isMulti && (
+                        <button
+                          onClick={() => handleSplitRow(idx)}
+                          title="Split phrase into individual character rows"
+                          className="p-1.5 rounded-lg hover:bg-[#F3F0FF] text-[#6C5CE7]"
+                        >
+                          <Scissors className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        onClick={() => handleMoveRow(idx, -1)}
+                        className="p-1 text-[#6B7280] hover:text-[#111827]"
+                        title="Move up"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleMoveRow(idx, 1)}
+                        className="p-1 text-[#6B7280] hover:text-[#111827]"
+                        title="Move down"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setRows(rows.filter((_, i) => i !== idx))}
+                        className="p-1 text-rose-500 hover:text-rose-700"
+                        title="Delete row"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {rows.length === 0 && (
+                <p className="text-center text-xs text-[#6B7280] py-6">
+                  Sheet is empty. Pick words from the Dictionary Picker above or click &ldquo;Fill 1 Page (24 Words)&rdquo;.
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -656,7 +951,6 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
             )}
           </div>
 
-          {/* Responsive Measured Viewport Wrapper */}
           <div ref={previewContainerRef} className="w-full flex justify-center overflow-hidden">
             <div
               style={{
@@ -665,7 +959,6 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                 position: 'relative',
               }}
             >
-              {/* Canonical 794x1123 A4 Canvas (exact 210:297 ratio) */}
               <div
                 className="bg-white border border-slate-300 shadow-lg rounded-sm overflow-hidden"
                 style={{
@@ -673,7 +966,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                   height: `${A4_PREVIEW_H}px`,
                   transform: `scale(${previewScale})`,
                   transformOrigin: 'top left',
-                  padding: '0 30px 30px 30px', // 8mm L/R/B margins -> 734px usable width
+                  padding: '0 30px 30px 30px',
                 }}
               >
                 {/* Header: 13mm = 49px */}
@@ -692,7 +985,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                   </span>
                 </div>
 
-                {/* 24 Rows Container: 276mm = 1044px (43.5px pitch per row) */}
+                {/* 24 Rows Container: 276mm = 1044px */}
                 <div className="flex flex-col" style={{ height: '1044px', width: '734px' }}>
                   {currentPreviewRows.map((row, rIdx) => {
                     const cells = resolveRowCells(row, traceCount, showPhraseDividers);
@@ -710,7 +1003,6 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
 
                     const gridNode = (
                       <div className="flex flex-col shrink-0" style={{ width: '605px', height: '40px' }}>
-                        {/* Pinyin / Zhuyin Strip: 2.6mm = 10px */}
                         <div
                           className="grid"
                           style={{
@@ -738,7 +1030,6 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                           ))}
                         </div>
 
-                        {/* 20 Square Tianzige Boxes: 8.0mm = 30px */}
                         <div
                           className="grid border-l border-slate-500"
                           style={{
