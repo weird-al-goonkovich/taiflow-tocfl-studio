@@ -1,8 +1,154 @@
 /**
- * Taiwan Ministry of Education (MOE / 國語辭典) standard pronunciation overrides.
- * Applied on top of CC-CEDICT and pinyin-pro across dictionary import, ruby rendering, and PDF auto-fill.
+ * Taiwan Ministry of Education (MOE / 國語辭典) standard pronunciation overrides
+ * AND context-aware polyphone disambiguation rules.
+ * Applied BEFORE CC-CEDICT and pinyin-pro across ruby rendering, dictionary, and PDF auto-fill.
  */
 export const TAIWAN_PRONUNCIATION_OVERRIDES: Record<string, string> = {
+  // === Critical Polyphone Single-Character Safe Defaults (prevent CC-CEDICT rare-reading leaks) ===
+  還: 'hái',
+  說: 'shuō',
+  幾: 'jǐ',
+  號: 'hào',
+  長: 'cháng',
+  重: 'zhòng',
+  行: 'xíng',
+  著: 'zhe',
+  得: 'de',
+  覺: 'jué',
+  樂: 'lè',
+  和: 'hàn',
+  為: 'wèi',
+  給: 'gěi',
+  把: 'bǎ',
+  了: 'le',
+  的: 'de',
+  地: 'de',
+
+  // === Context-Aware Multi-Character Polyphone Overrides (Longest Match First!) ===
+  // 還 (hái vs huán)
+  還喜歡: 'hái xǐ huān',
+  還有: 'hái yǒu',
+  還會: 'hái huì',
+  還是: 'hái shì',
+  還沒: 'hái méi',
+  還在: 'hái zài',
+  還好: 'hái hǎo',
+  還想: 'hái xiǎng',
+  還不錯: 'hái bú cuò',
+  還要: 'hái yào',
+  還能: 'hái néng',
+  還可以: 'hái kě yǐ',
+  還很: 'hái hěn',
+  還不: 'hái bù',
+  還給: 'huán gěi',
+  還書: 'huán shū',
+  還錢: 'huán qián',
+  歸還: 'guī huán',
+  償還: 'cháng huán',
+  還清: 'huán qīng',
+  還手: 'huán shǒu',
+  還原: 'huán yuán',
+
+  // 說 (always shuō except 游說)
+  說話: 'shuō huà',
+  說華語: 'shuō huá yǔ',
+  說中文: 'shuō zhōng wén',
+  說法文: 'shuō fà wén',
+  聽說: 'tīng shuō',
+  說明: 'shuō míng',
+  說起來: 'shuō qǐ lái',
+  一般來說: 'yì bān lái shuō',
+  換句話說: 'huàn jù huà shuō',
+  游說: 'yóu shuì',
+
+  // 幾 (jǐ vs jī)
+  幾月: 'jǐ yuè',
+  幾號: 'jǐ hào',
+  幾歲: 'jǐ suì',
+  幾個: 'jǐ ge',
+  幾點: 'jǐ diǎn',
+  幾天: 'jǐ tiān',
+  幾年: 'jǐ nián',
+  幾分鐘: 'jǐ fēn zhōng',
+  十幾: 'shí jǐ',
+  二十幾: 'èr shí jǐ',
+  幾位: 'jǐ wèi',
+  幾月幾號: 'jǐ yuè jǐ hào',
+  幾乎: 'jī hū',
+  茶几: 'chá jī',
+  機率: 'jī lǜ',
+  幾率: 'jī lǜ',
+
+  // 號 (hào)
+  號碼: 'hào mǎ',
+  大號: 'dà hào',
+  中號: 'zhōng hào',
+  掛號: 'guà hào',
+  信號: 'xìn hào',
+  訊號: 'xùn hào',
+
+  // 長 (cháng vs zhǎng)
+  長大: 'zhǎng dà',
+  學長: 'xué zhǎng',
+  校長: 'xiào zhǎng',
+  院長: 'yuàn zhǎng',
+  部長: 'bù zhǎng',
+  成長: 'chéng zhǎng',
+  家長: 'jiā zhǎng',
+  長時間: 'cháng shí jiān',
+  長短: 'cháng duǎn',
+
+  // 重 (zhòng vs chóng)
+  重要: 'zhòng yào',
+  重點: 'zhòng diǎn',
+  嚴重: 'yán zhòng',
+  重視: 'zhòng shì',
+  重新: 'chóng xīn',
+  重複: 'chóng fù',
+  重疊: 'chóng dié',
+
+  // 行 (xíng vs háng)
+  不行: 'bù xíng',
+  可行: 'kě xíng',
+  執行: 'zhí xíng',
+  行為: 'xíng wéi',
+  銀行: 'yín háng',
+  行業: 'háng yè',
+  內行: 'nèi háng',
+  第一行: 'dì yī háng',
+  行行出狀元: 'háng háng chū zhuàng yuán',
+
+  // 著 (zhe vs zháo vs zhù)
+  睡著: 'shuì zháo',
+  睡著了: 'shuì zháo le',
+  著急: 'zhāo jí',
+  著火: 'zháo huǒ',
+  著名: 'zhù míng',
+  著作: 'zhù zuò',
+
+  // 得 (de vs děi vs dé)
+  得到: 'dé dào',
+  取得: 'qǔ dé',
+  覺得: 'jué de',
+  記得: 'jì de',
+  值得: 'zhí dé',
+  得以: 'dé yǐ',
+  不得了: 'bù dé liǎo',
+  總得: 'zǒng děi',
+  非得: 'fēi děi',
+
+  // 覺 (jué vs jiào) & 樂 (lè vs yuè)
+  感覺: 'gǎn jué',
+  睡覺: 'shuì jiào',
+  午覺: 'wǔ jiào',
+  快樂: 'kuài lè',
+  可樂: 'kě lè',
+  娛樂: 'yú lè',
+  音樂: 'yīn yuè',
+  樂器: 'yuè qì',
+  樂團: 'yuè tuán',
+
+  // === Taiwan MOE Standard Readings & Vocabulary ===
   垃圾: 'lè sè',
   星期: 'xīng qí',
   法國: 'fà guó',

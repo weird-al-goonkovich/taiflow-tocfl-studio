@@ -16,12 +16,18 @@ export const SEED_GRAMMAR: GrammarItem[] = [
 ];
 
 export const GRAMMAR_CATEGORIES: GrammarCategory[] = [
+  'Verbs & Existence',
+  'Questions & Numbers',
+  'Time & Dates',
+  'Adverbs',
   'Conjunctions',
+  'Prepositions & Location',
   'Complements',
-  'Aspect',
-  'Passive/Disposal',
-  'Discourse Particles',
-  'Technical/Academic',
+  'Aspect & Particles',
+  'Comparisons',
+  'Passive & Disposal (把/被)',
+  'Sentence Patterns',
+  'Formal & Academic',
 ];
 
 export const TOCFL_BANDS: TocflBand[] = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];

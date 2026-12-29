@@ -313,7 +313,7 @@ export function ensureSeeded(): Promise<void> {
         await db.chars.bulkPut(SEED_CHARS);
       }
 
-      const SEED_GRAMMAR_VERSION = 'v3-tcml-tbcl-grammar';
+      const SEED_GRAMMAR_VERSION = 'v4-clean-validated-grammar';
       const currentSeedVer =
         typeof window !== 'undefined' ? window.localStorage.getItem('taiflow_grammar_seed_ver') : null;
       const grammarCount = await db.grammar.count();
@@ -323,90 +323,58 @@ export function ensureSeeded(): Promise<void> {
         const masteredByPattern = new Map(
           existing.filter((g) => g.mastered).map((g) => [g.pattern, true])
         );
-        const legacyIds = existing
-          .filter((g) => /^g-[abc][12]-\d$/.test(g.id))
+        // Purge ALL legacy/corrupted PDF-scraped grammar entries (preserving user-generated AI ones!)
+        const toPurge = existing
+          .filter((g) => !g.isGenerated)
           .map((g) => g.id);
-        if (legacyIds.length > 0) {
-          await db.grammar.bulkDelete(legacyIds);
+        if (toPurge.length > 0) {
+          await db.grammar.bulkDelete(toPurge);
         }
-        const mergedSeeds = SEED_GRAMMAR.map((g) => ({
+
+        // Normalize legacy categories on SEED_GRAMMAR into the 12 clean categories
+        const mapLegacyCat = (cat: string, pat: string): GrammarItem['category'] => {
+          if (cat === 'Passive/Disposal') return 'Passive & Disposal (把/被)';
+          if (cat === 'Aspect' || cat === 'Discourse Particles') return 'Aspect & Particles';
+          if (cat === 'Technical/Academic') return 'Formal & Academic';
+          if (pat.includes('有') && pat.includes('沒')) return 'Verbs & Existence';
+          if (pat.includes('是') && pat.length <= 15) return 'Verbs & Existence';
+          if (pat.includes('比') || pat.includes('一樣')) return 'Comparisons';
+          return cat as GrammarItem['category'];
+        };
+
+        const mergedSeeds: GrammarItem[] = SEED_GRAMMAR.map((g) => ({
           ...g,
+          category: mapLegacyCat(g.category, g.pattern),
+          howToUse: g.howToUse || [
+            `Follow the sentence structure: ${g.formula}.`,
+            g.usageNotes || `Standard Taiwanese Mandarin usage at TOCFL ${g.level}.`,
+          ],
+          passage: g.passage || {
+            setting: 'Everyday Taiwan Context',
+            zh: g.examples.map((e) => e.zh).join(' '),
+            en: g.examples.map((e) => e.en).join(' '),
+            highlights: [(g.pattern.match(/[\u4e00-\u9fff]+/g) || [g.pattern])[0]],
+          },
           mastered: masteredByPattern.get(g.pattern) || g.mastered || false,
         }));
         await db.grammar.bulkPut(mergedSeeds);
 
-        // Also hydrate official TBCL 2026 + OCAC TCML Books 1-6 / 500 & 1000 Words grammar points
+        // Hydrate 100% clean, validated TBCL 2026 + Curated Textbook grammar JSON
         try {
           const base = import.meta.env.BASE_URL || './';
           const gUrl = `${base.endsWith('/') ? base : `${base}/`}data/tbcl-2026-grammar.json`;
           const gRes = await fetch(gUrl);
           if (gRes.ok) {
-            const rawG = (await gRes.json()) as {
-              id: string;
-              pattern: string;
-              pinyin?: string;
-              band?: string;
-              tbclLevel?: string;
-              tocflLevel?: TocflBand;
-              meaning?: string;
-              example?: string;
-              examples?: { zh: string; pinyin: string; zhuyin?: string; en: string }[];
-              textbookTag?: string;
-              bookTags?: string[];
-              sources?: string[];
-            }[];
-            const tbclToBand = (lvl?: string, explicit?: TocflBand): TocflBand => {
-              if (explicit) return explicit;
-              if (!lvl) return 'B1';
-              if (lvl === '1') return 'Novice 1';
-              if (lvl === '1*') return 'Novice 2';
-              if (lvl.startsWith('2')) return 'A1';
-              if (lvl.startsWith('3')) return 'A2';
-              if (lvl.startsWith('4')) return 'B1';
-              if (lvl.startsWith('5')) return 'B2';
-              if (lvl.startsWith('6')) return 'C1';
-              return 'C2';
-            };
+            const rawG = (await gRes.json()) as GrammarItem[];
             const seedPatterns = new Set(mergedSeeds.map((s) => s.pattern.trim()));
             const extraGram: GrammarItem[] = [];
             for (const r of rawG) {
-              if (!r.pattern || seedPatterns.has(r.pattern.trim())) continue;
-              const lvl = tbclToBand(r.tbclLevel, r.tocflLevel);
-              const exList =
-                r.examples && r.examples.length > 0
-                  ? r.examples
-                  : r.example
-                  ? [{ zh: r.example, pinyin: r.pinyin || '', en: r.meaning || '' }]
-                  : [];
+              if (!r.pattern) continue;
+              // Always include curated clean-g-* entries (even overriding older seed stubs)
+              if (!r.id.startsWith('clean-g-') && seedPatterns.has(r.pattern.trim())) continue;
               extraGram.push({
-                id: r.id,
-                pattern: r.pattern,
-                pinyin: r.pinyin || '',
-                level: lvl,
-                category:
-                  r.band === '精熟' || lvl === 'C1' || lvl === 'C2'
-                    ? 'Technical/Academic'
-                    : r.pattern.includes('把') || r.pattern.includes('被')
-                    ? 'Passive/Disposal'
-                    : r.pattern.includes('了') || r.pattern.includes('過') || r.pattern.includes('著')
-                    ? 'Aspect'
-                    : r.pattern.includes('得') || r.pattern.includes('起來') || r.pattern.includes('下去') || r.pattern.includes('滿')
-                    ? 'Complements'
-                    : 'Conjunctions',
-                formula: r.pattern,
-                meaning: r.meaning || (r.textbookTag ? `${r.textbookTag} official pattern` : `TBCL ${r.tbclLevel || ''} official pattern`),
-                register: lvl === 'C1' || lvl === 'C2' ? 'Formal-Academic' : 'Standard Taiwan',
-                usageNotes: r.textbookTag
-                  ? `Official OCAC TCML syllabus pattern (${(r.bookTags || [r.textbookTag]).join(', ')}).`
-                  : `Official NAER 2026 TBCL Level ${r.tbclLevel || ''} grammar point.`,
-                dontSay: '',
-                sayInstead: exList[0]?.zh || r.pattern,
-                examples: exList,
+                ...r,
                 mastered: masteredByPattern.get(r.pattern) || false,
-                tbclLevel: r.tbclLevel ? `TBCL ${r.tbclLevel}` : undefined,
-                textbookTag: r.textbookTag,
-                bookTags: r.bookTags,
-                sources: r.sources,
               });
             }
             if (extraGram.length) {

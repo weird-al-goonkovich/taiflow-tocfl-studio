@@ -8,8 +8,8 @@
   "scripts": {
     "dev": "vite",
     "build:electron-main": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
-    "build": "tsc --noEmit && vite build",
-    "build:electron": "ELECTRON=true tsc --noEmit && ELECTRON=true vite build && npm run build:electron-main",
+    "build": "node scripts/validate-grammar.mjs && tsc --noEmit && vite build",
+    "build:electron": "node scripts/validate-grammar.mjs && ELECTRON=true tsc --noEmit && ELECTRON=true vite build && npm run build:electron-main",
     "generate:icon": "node scripts/generate-icon.mjs",
     "dist:mac": "npm run generate:icon && npm run build:electron && npx electron-builder --mac dmg",
     "preview": "vite preview"

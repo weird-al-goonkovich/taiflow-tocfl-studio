@@ -23,7 +23,7 @@ export interface AnnotatedSegment {
 function resolveWordSyllables(word: string): { pinyins: string[]; zhuyins: string[] } {
   const chars = Array.from(word);
 
-  // 1. Taiwan MOE pronunciation override
+  // 1. Taiwan MOE pronunciation & polyphone override (exact word match)
   const override = TAIWAN_PRONUNCIATION_OVERRIDES[word];
   if (override) {
     const py = override.split(/\s+/).filter(Boolean);
@@ -32,22 +32,30 @@ function resolveWordSyllables(word: string): { pinyins: string[]; zhuyins: strin
     }
   }
 
-  // 2. Local curated + CC-CEDICT dictionary
-  const dictHit = getInMemoryDictEntry(word);
-  if (dictHit?.p) {
-    const py = dictHit.p.trim().split(/\s+/).filter(Boolean);
-    if (py.length === chars.length) {
-      const zy = dictHit.z ? dictHit.z.trim().split(/\s+/).filter(Boolean) : [];
-      return {
-        pinyins: py,
-        zhuyins: zy.length === chars.length ? zy : py.map((s) => pinyinSyllableToZhuyin(s)),
-      };
+  // 2. For multi-character words, check Local curated + CC-CEDICT dictionary
+  // (Skip single-char CC-CEDICT lookup so rare polyphone entries like 說=shuì or 還=huán never override safe defaults!)
+  if (chars.length >= 2) {
+    const dictHit = getInMemoryDictEntry(word);
+    if (dictHit?.p) {
+      const py = dictHit.p.trim().split(/\s+/).filter(Boolean);
+      if (py.length === chars.length) {
+        const zy = dictHit.z ? dictHit.z.trim().split(/\s+/).filter(Boolean) : [];
+        return {
+          pinyins: py,
+          zhuyins: zy.length === chars.length ? zy : py.map((s) => pinyinSyllableToZhuyin(s)),
+        };
+      }
     }
   }
 
-  // 3. pinyin-pro polyphone-aware fallback
+  // 3. pinyin-pro polyphone-aware fallback, applying safe single-char Taiwan overrides for known traps
   const pyArr = pinyinPro(word, { type: 'array', toneType: 'symbol', nonZh: 'consecutive' });
-  const pinyins = chars.map((_, idx) => pyArr[idx] || '');
+  const pinyins = chars.map((ch, idx) => {
+    if (chars.length === 1 && TAIWAN_PRONUNCIATION_OVERRIDES[ch]) {
+      return TAIWAN_PRONUNCIATION_OVERRIDES[ch];
+    }
+    return pyArr[idx] || '';
+  });
   const zhuyins = pinyins.map((s) => pinyinSyllableToZhuyin(s));
   return { pinyins, zhuyins };
 }

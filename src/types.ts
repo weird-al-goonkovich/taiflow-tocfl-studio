@@ -98,8 +98,19 @@ export interface CharEntry {
 }
 
 export type GrammarCategory =
+  | 'Verbs & Existence'
+  | 'Questions & Numbers'
+  | 'Time & Dates'
+  | 'Adverbs'
   | 'Conjunctions'
+  | 'Prepositions & Location'
   | 'Complements'
+  | 'Aspect & Particles'
+  | 'Comparisons'
+  | 'Passive & Disposal (把/被)'
+  | 'Sentence Patterns'
+  | 'Formal & Academic'
+  // Legacy aliases kept for backwards compatibility with existing TS seed files
   | 'Aspect'
   | 'Passive/Disposal'
   | 'Discourse Particles'
@@ -111,6 +122,13 @@ export interface GrammarSlotTemplate {
   translationHint: string;
 }
 
+export interface GrammarContextPassage {
+  zh: string;
+  en: string;
+  highlights: string[];
+  setting?: string;
+}
+
 export interface GrammarItem {
   id: string;
   pattern: string;
@@ -118,12 +136,16 @@ export interface GrammarItem {
   level: TocflBand;
   category: GrammarCategory;
   formula: string;
+  formulaVariants?: { label: string; formula: string }[];
   meaning: string;
+  howToUse?: string[];
   register: string;
   usageNotes?: string;
   confusableWith?: string;
   dontSay: string;
   sayInstead: string;
+  mistakeReason?: string;
+  passage?: GrammarContextPassage;
   examples: { zh: string; pinyin: string; zhuyin?: string; en: string; isStem?: boolean }[];
   slotTemplate?: GrammarSlotTemplate;
   mastered?: boolean;

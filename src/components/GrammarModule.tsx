@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Check,
   CheckCircle2,
+  HelpCircle,
   Search,
   Sparkles,
   Volume2,
@@ -68,6 +70,77 @@ interface GrammarModuleProps {
   onPracticePattern: (pattern: GrammarItem) => void;
 }
 
+const SYNTACTIC_LEGEND = [
+  ['S', 'Subject (主語)'],
+  ['V', 'Verb (動詞)'],
+  ['O', 'Object (受詞)'],
+  ['VO', 'Verb-Object (動賓結構)'],
+  ['Adj', 'Adjective (形容詞)'],
+  ['Adv', 'Adverb (副詞)'],
+  ['Vaux', 'Auxiliary Verb (想/要/會/能)'],
+  ['MW', 'Measure Word (量詞)'],
+  ['Num', 'Number (數詞)'],
+  ['N / NP', 'Noun / Phrase'],
+  ['VP', 'Verb Phrase'],
+  ['QPr', 'Question Word (什麼/誰/哪裡)'],
+  ['Time / Place', 'Time / Location'],
+];
+
+const FormulaBadges: React.FC<{ formula: string }> = ({ formula }) => {
+  // Split into [Slot] pills vs Chinese/operator tokens
+  const tokens = formula.split(/(\[[^\]]+\])/g).filter(Boolean);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5 leading-relaxed">
+      {tokens.map((tok, i) => {
+        if (tok.startsWith('[') && tok.endsWith(']')) {
+          const inner = tok.slice(1, -1);
+          return (
+            <span
+              key={i}
+              className="px-2 py-0.5 rounded-md bg-[#171821] text-white text-[11px] font-bold tracking-wide"
+            >
+              {inner}
+            </span>
+          );
+        }
+        return (
+          <span key={i} className="text-sm font-bold text-[#6C5CE7]">
+            <HanziText text={tok} surface="light" size="sm" />
+          </span>
+        );
+      })}
+    </span>
+  );
+};
+
+const HighlightedPassage: React.FC<{ zh: string; highlights: string[] }> = ({ zh, highlights }) => {
+  const valid = (highlights || []).filter((h) => h && zh.includes(h));
+  if (valid.length === 0) {
+    return <HanziText text={zh} surface="light" size="sm" interactive />;
+  }
+  const escaped = valid
+    .sort((a, b) => b.length - a.length)
+    .map((h) => h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`(${escaped.join('|')})`, 'g');
+  const parts = zh.split(re);
+  return (
+    <span className="inline leading-loose">
+      {parts.map((p, idx) =>
+        valid.includes(p) ? (
+          <span
+            key={idx}
+            className="inline-block px-1 mx-0.5 rounded-md bg-[#F3F0FF] ring-1 ring-[#C4B5FD] border-b-2 border-[#7C3AED]"
+          >
+            <HanziText text={p} surface="light" size="sm" interactive />
+          </span>
+        ) : p ? (
+          <HanziText key={idx} text={p} surface="light" size="sm" interactive />
+        ) : null
+      )}
+    </span>
+  );
+};
+
 const ALL_GRAMMAR_BANDS: TocflBand[] = ['Novice 1', 'Novice 2', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 
 const TEXTBOOK_FILTERS = [
@@ -97,6 +170,8 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
   const [generating, setGenerating] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(80);
+  const [showLegend, setShowLegend] = useState(false);
+  const [shownPassageEn, setShownPassageEn] = useState<Record<string, boolean>>({});
 
   const bandCounts = useMemo(() => {
     const counts: Record<string, number> = { ALL: grammar.length };
@@ -376,7 +451,10 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
                   </h3>
                   <SpeakButton text={g.examples[0]?.zh || g.pattern} rate={settings.ttsRate} size="xs" />
                 </div>
-                <p className="text-xs text-[#6B7280]">{g.meaning}</p>
+                <p className="text-xs font-semibold text-[#374151] mt-0.5">
+                  <span className="text-[#7C3AED] font-bold mr-1">Meaning:</span>
+                  {g.meaning}
+                </p>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -399,29 +477,124 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
               </div>
             </div>
 
-            {/* Color-coded Formula */}
-            <div className="px-4 py-2.5 rounded-xl bg-[#F3F0FF] border border-[#E5DCFF] text-sm font-semibold text-[#5B21B6]">
-              <HanziText text={g.formula} surface="light" size="sm" />
+            {/* 2. Standardized Syntactic Structure Box (結構公式) */}
+            <div className="px-4 py-3 rounded-xl bg-[#F3F0FF] border border-[#E5DCFF] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#5B21B6]">
+                  Structure Formula · 結構公式
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowLegend(!showLegend)}
+                  className="inline-flex items-center gap-1 text-[10px] font-bold text-[#6C5CE7] hover:underline"
+                  title="Show syntactic abbreviation legend (S, V, O, VO, Adj, Adv, MW...)"
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  {showLegend ? 'Hide Legend' : 'Slot Legend ?'}
+                </button>
+              </div>
+
+              {g.formulaVariants && g.formulaVariants.length > 0 ? (
+                <div className="space-y-1.5">
+                  {g.formulaVariants.map((fv, idx) => (
+                    <div key={idx} className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase text-[#6B7280] w-20 shrink-0">
+                        {fv.label}:
+                      </span>
+                      <FormulaBadges formula={fv.formula} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <FormulaBadges formula={g.formula} />
+              )}
+
+              {showLegend && (
+                <div className="pt-2 border-t border-[#DDD6FE] grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 text-[10px]">
+                  {SYNTACTIC_LEGEND.map(([abbr, desc]) => (
+                    <div key={abbr} className="bg-white/80 px-2 py-1 rounded-md border border-[#E5DCFF]">
+                      <strong className="text-[#171821]">{abbr}</strong>{' '}
+                      <span className="text-[#4B5563]">= {desc}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {/* Don't Say vs Say Instead */}
+            {/* 3. How to Use It (用法說明) */}
+            {g.howToUse && g.howToUse.length > 0 && (
+              <div className="p-3.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] space-y-1.5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+                  How to Use It · 用法說明
+                </div>
+                <ul className="list-disc pl-4 space-y-1 text-xs text-[#374151] leading-relaxed">
+                  {g.howToUse.map((rule, idx) => (
+                    <li key={idx}>{rule}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* 4. Common Mistake vs. Natural Taiwan Usage */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-100 text-xs">
-                <div className="flex items-center gap-1.5 font-bold text-rose-700 mb-1">
+              <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-100 text-xs space-y-1">
+                <div className="flex items-center gap-1.5 font-bold text-rose-700">
                   <X className="w-3.5 h-3.5" /> Avoid / Common Mistake
                 </div>
-                <p className="text-rose-900">{g.dontSay}</p>
+                <p className="text-rose-950 font-medium">{g.dontSay}</p>
+                {g.mistakeReason && (
+                  <p className="text-[11px] text-rose-700">{g.mistakeReason}</p>
+                )}
               </div>
               <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#D1FAE5] text-xs flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-1.5 font-bold text-[#059669] mb-1">
                     <Check className="w-3.5 h-3.5" /> Natural Taiwan Usage
                   </div>
-                  <p className="text-emerald-950 font-medium">{g.sayInstead}</p>
+                  <div className="text-emerald-950 font-medium">
+                    <HanziText text={g.sayInstead} surface="light" size="sm" interactive />
+                  </div>
                 </div>
                 <SpeakButton text={g.sayInstead} rate={settings.ttsRate} size="xs" />
               </div>
             </div>
+
+            {/* 5. Context Passage Featuring the Structure (情境短文) */}
+            {g.passage && (
+              <div className="p-4 rounded-xl bg-white border border-[#DDD6FE] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#5B21B6]">
+                    <BookOpen className="w-3.5 h-3.5" />
+                    Context Passage · 情境短文
+                    {g.passage.setting && (
+                      <span className="text-[10px] font-semibold text-[#6B7280]">
+                        ({g.passage.setting})
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <SpeakButton text={g.passage.zh} rate={settings.ttsRate} showSlow size="xs" label="Listen" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setShownPassageEn((prev) => ({ ...prev, [g.id]: !prev[g.id] }))
+                      }
+                      className="px-2 py-1 rounded-lg bg-[#F3F4F8] hover:bg-[#EAECEF] text-[10px] font-bold text-[#374151]"
+                    >
+                      {shownPassageEn[g.id] ? 'Hide English' : 'Show English'}
+                    </button>
+                  </div>
+                </div>
+                <div className="text-sm text-[#111827] leading-loose">
+                  <HighlightedPassage zh={g.passage.zh} highlights={g.passage.highlights} />
+                </div>
+                {shownPassageEn[g.id] && (
+                  <p className="text-xs text-[#4B5563] pt-1.5 border-t border-[#F1F3F5] leading-relaxed">
+                    {g.passage.en}
+                  </p>
+                )}
+              </div>
+            )}
 
             {(() => {
               const ml = getMissLinMatch(g.pattern);
