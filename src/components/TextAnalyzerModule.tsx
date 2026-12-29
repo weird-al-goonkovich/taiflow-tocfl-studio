@@ -29,9 +29,11 @@ const SAMPLES = [
 ];
 
 const BAND_COLORS: Record<string, string> = {
-  A1: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  A2: 'bg-teal-50 text-teal-700 border-teal-200',
-  B1: 'bg-sky-50 text-sky-700 border-sky-200',
+  'Novice 1': 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  'Novice 2': 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  A1: 'bg-teal-50 text-teal-700 border-teal-200',
+  A2: 'bg-sky-50 text-sky-700 border-sky-200',
+  B1: 'bg-indigo-50 text-indigo-700 border-indigo-200',
   B2: 'bg-violet-50 text-violet-700 border-violet-200',
   C1: 'bg-rose-50 text-rose-700 border-rose-200',
   C2: 'bg-pink-50 text-pink-700 border-pink-200',
@@ -60,7 +62,18 @@ export const TextAnalyzerModule: React.FC<TextAnalyzerModuleProps> = ({
       }
     }
 
-    const counts: Record<string, number> = { A1: 0, A2: 0, B1: 0, B2: 0, C1: 0, C2: 0, STEM: 0, OUT: 0 };
+    const counts: Record<string, number> = {
+      'Novice 1': 0,
+      'Novice 2': 0,
+      A1: 0,
+      A2: 0,
+      B1: 0,
+      B2: 0,
+      C1: 0,
+      C2: 0,
+      STEM: 0,
+      OUT: 0,
+    };
     const uniqueWords = new Map<
       string,
       { word: string; band: string; pinyin: string; en: string; pos: string; isCore: boolean; vocabItem?: VocabItem }
@@ -179,7 +192,7 @@ export const TextAnalyzerModule: React.FC<TextAnalyzerModuleProps> = ({
 
         {/* Difficulty Breakdown Pills */}
         <div className="flex flex-wrap gap-2">
-          {(['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'STEM', 'OUT'] as const).map((b) => (
+          {(['Novice 1', 'Novice 2', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'STEM', 'OUT'] as const).map((b) => (
             <div
               key={b}
               className={`px-3 py-1.5 rounded-xl border text-xs font-bold ${BAND_COLORS[b]}`}

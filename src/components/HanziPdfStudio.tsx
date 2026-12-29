@@ -14,7 +14,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { AppSettings, CharEntry, HanziPdfRow, SrsCard, TocflBand, VocabItem } from '../types';
+import type { AppSettings, CharEntry, HanziPdfRow, SrsCard, TocflBand, UserVocabProgress, VocabItem } from '../types';
 import {
   buildA4VectorHtml,
   COLS_PER_ROW,
@@ -35,11 +35,28 @@ import { TOCFL_BANDS } from '../data/grammarData';
 interface HanziPdfStudioProps {
   charMap: Record<string, CharEntry>;
   vocab: VocabItem[];
+  userVocabProgress?: UserVocabProgress[];
   srsCards: SrsCard[];
   settings: AppSettings;
   injectedChars?: string;
   onConsumeInjected?: () => void;
 }
+
+const PDF_PICKER_BANDS: TocflBand[] = ['Novice 1', 'Novice 2', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+const PDF_TOPIC_DOMAINS = [
+  '個人資料',
+  '工作',
+  '教育',
+  '房屋與家庭、環境',
+  '日常生活',
+  '閒暇時間、娛樂',
+  '與他人的關係',
+  '旅行',
+  '健康及身體照護',
+  '購物',
+  '飲食',
+  '其他',
+];
 
 const DEFAULT_STEM_WORDS = [
   '半導體',
@@ -76,6 +93,7 @@ const A4_PREVIEW_H = 1123;
 export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
   charMap,
   vocab,
+  userVocabProgress = [],
   srsCards,
   settings,
   injectedChars,
@@ -89,8 +107,16 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
   const [pickerQuery, setPickerQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [pickerCat, setPickerCat] = useState<PickerCategory>('ALL');
-  const [tocflSubBand, setTocflSubBand] = useState<TocflBand>('B1');
+  const [tocflSubBand, setTocflSubBand] = useState<TocflBand>('A1');
+  const [pickerTopic, setPickerTopic] = useState<string>('ALL');
+  const [pickerOnlyUnmastered, setPickerOnlyUnmastered] = useState(false);
+  const [pickerSortFreq, setPickerSortFreq] = useState(false);
   const [textbookNum, setTextbookNum] = useState<number>(1);
+
+  const masteredVocabSet = useMemo(
+    () => new Set(userVocabProgress.filter((p) => p.status === 'mastered').map((p) => p.vocabId)),
+    [userVocabProgress]
+  );
 
   // Manual tab state
   const [inputMode, setInputMode] = useState<'phrase' | 'char'>('phrase');
@@ -241,7 +267,17 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
       pool = vocab.filter((v) => v.level === mappedBand);
     }
 
-    return pool.slice(0, 80).map((v) => ({
+    if (pickerTopic !== 'ALL') {
+      pool = pool.filter((v) => v.topicDomain === pickerTopic);
+    }
+    if (pickerOnlyUnmastered) {
+      pool = pool.filter((v) => !masteredVocabSet.has(v.id));
+    }
+    if (pickerSortFreq) {
+      pool = [...pool].sort((a, b) => (a.frequencyRank ?? 999999) - (b.frequencyRank ?? 999999));
+    }
+
+    return pool.slice(0, 100).map((v) => ({
       hanzi: v.hanzi,
       pinyin: v.pinyin,
       zhuyin: v.zhuyin,
@@ -249,12 +285,14 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
       sourceBadge:
         pickerCat === 'TEXTBOOK'
           ? `Book ${textbookNum} · ${v.level}`
+          : v.topicDomain
+          ? `${v.level} · ${v.topicDomain}`
           : `${v.level} · ${v.domain}`,
       level: v.level,
       domain: v.domain,
       vocabItem: v,
     }));
-  }, [debouncedQuery, pickerCat, tocflSubBand, textbookNum, vocab, srsCards]);
+  }, [debouncedQuery, pickerCat, tocflSubBand, pickerTopic, pickerOnlyUnmastered, pickerSortFreq, textbookNum, vocab, srsCards, masteredVocabSet]);
 
   const handleToggleHit = (hit: UnifiedDictHit) => {
     if (rowCharSet.has(hit.hanzi)) {
@@ -569,20 +607,53 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                   ))}
                 </div>
 
-                {/* Sub-filters for TOCFL or Textbook */}
+                {/* Sub-filters for TOCFL or Topic Domain / Frequency */}
                 {pickerCat === 'TOCFL' && !pickerQuery && (
                   <div className="flex flex-wrap gap-1">
-                    {TOCFL_BANDS.map((b) => (
+                    {PDF_PICKER_BANDS.map((b) => (
                       <button
                         key={b}
                         onClick={() => setTocflSubBand(b)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                        className={`px-2 py-1 rounded-md text-[10px] font-bold ${
                           tocflSubBand === b ? 'bg-[#171821] text-white' : 'bg-[#F8F9FB] text-[#6B7280]'
                         }`}
                       >
                         {b}
                       </button>
                     ))}
+                  </div>
+                )}
+
+                {!pickerQuery && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      value={pickerTopic}
+                      onChange={(e) => setPickerTopic(e.target.value)}
+                      className="px-2 py-1 rounded-lg bg-[#F8F9FB] border border-[#EAECEF] text-[11px] font-semibold text-[#374151]"
+                    >
+                      <option value="ALL">All 任務領域</option>
+                      {PDF_TOPIC_DOMAINS.map((td) => (
+                        <option key={td} value={td}>
+                          {td}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      onClick={() => setPickerSortFreq(!pickerSortFreq)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
+                        pickerSortFreq ? 'bg-[#171821] text-white' : 'bg-[#F3F4F8] text-[#374151]'
+                      }`}
+                    >
+                      Top Frequent
+                    </button>
+                    <button
+                      onClick={() => setPickerOnlyUnmastered(!pickerOnlyUnmastered)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
+                        pickerOnlyUnmastered ? 'bg-[#7C3AED] text-white' : 'bg-[#F3F4F8] text-[#374151]'
+                      }`}
+                    >
+                      Unmastered Only
+                    </button>
                   </div>
                 )}
 

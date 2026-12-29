@@ -277,7 +277,7 @@ export const SettingsSyncModule: React.FC<SettingsSyncModuleProps> = ({
             </label>
           </div>
           <div className="pt-3 border-t border-[#F1F3F5] text-[11px] text-[#6B7280] leading-relaxed">
-            <strong>Open Dataset Attribution (CC BY):</strong> TOCFL A1–C2 Vocabulary &amp; Grammar references aligned with NAER (國家教育研究院《TBCL華語文詞表》), SC-TOP (國家華語測驗推動工作委員會), and MDBG CC-CEDICT (CC BY-SA).
+            <strong>Open Data Attribution (CC BY):</strong> Official 2026 vocabulary, character grades, frequency ranks, and grammar points are sourced from 國家教育研究院 (NAER)《TBCL華語文詞表2026修訂版》、《漢字表》、《通用詞頻表》、《語法點表》(CC BY), SC-TOP (國家華語測驗推動工作委員會), and MDBG CC-CEDICT (CC BY-SA).
           </div>
         </div>
       </div>

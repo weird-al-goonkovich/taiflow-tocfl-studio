@@ -157,79 +157,95 @@ export function ensureSeeded(): Promise<void> {
         await db.vocab.bulkPut(SEED_VOCAB);
       }
 
-      // Hydrate the 4,084 official Zhong Chinese TOCFL A1-C2 PDF entries into db.vocab (zero-wipe!)
-      const TOCFL_SEED_VER = 'v4-tocfl-4084';
+      // Hydrate the unified 13,856-word NAER 2026 TBCL/TOCFL master vocabulary (zero-wipe!)
+      const MASTER_SEED_VER = 'v5-tbcl-master-2026';
       const curVocabVer =
         typeof window !== 'undefined' ? window.localStorage.getItem('taiflow_tocfl_vocab_ver') : null;
-      if (curVocabVer !== TOCFL_SEED_VER || vocabCount < 3000) {
+      if (curVocabVer !== MASTER_SEED_VER || vocabCount < 10000) {
         try {
           const base = import.meta.env.BASE_URL || './';
-          const url = `${base.endsWith('/') ? base : `${base}/`}data/tocfl-a1-c2-vocab.json`;
+          const url = `${base.endsWith('/') ? base : `${base}/`}data/tocfl-master-2026.json`;
           const res = await fetch(url);
           if (res.ok) {
             const raw = (await res.json()) as {
               id: string;
-              t: string;
-              v?: string[];
-              p: string;
-              pn: string;
-              z: string;
-              e: string;
+              traditional: string;
+              variants?: string[];
+              pinyin: string;
+              pinyinSearch: string;
+              zhuyin: string;
+              english: string;
               pos: string;
-              l: TocflBand;
+              tocflLevel: TocflBand;
+              tbclLevel?: string;
+              isCoreWord: boolean;
+              topicDomain?: string;
+              frequencyRank?: number;
+              sources?: string[];
             }[];
-            const curatedSet = new Set(SEED_VOCAB.map((v) => v.hanzi));
-            const mapped: VocabItem[] = raw
-              .filter((r) => !curatedSet.has(r.t))
-              .map((r) => ({
-                id: r.id,
-                hanzi: r.t,
-                pinyin: r.p,
-                zhuyin: r.z,
-                en: r.e,
-                level: r.l,
-                domain: 'Daily',
-                radical: Array.from(r.t)[0] || '字',
-                strokes: 8,
-                pos: r.pos,
-                variants: r.v,
-                isCoreWord: r.l === 'A1' || r.l === 'A2' || r.l === 'B1',
-                tbclLevel:
-                  r.l === 'A1'
-                    ? 'TBCL 1'
-                    : r.l === 'A2'
-                    ? 'TBCL 2'
-                    : r.l === 'B1'
-                    ? 'TBCL 3'
-                    : r.l === 'B2'
-                    ? 'TBCL 4'
-                    : r.l === 'C1'
-                    ? 'TBCL 5'
-                    : 'TBCL 6',
-                collocations: r.v ? [r.t, ...r.v] : [r.t],
-                examples: [
-                  {
-                    zh: `在準備 TOCFL ${r.l} 時，請熟練「${r.t}」的台灣用法。`,
-                    pinyin: r.p,
-                    en: r.e,
-                  },
-                ],
-              }));
-            // Chunked upsert so startup stays snappy
-            for (let i = 0; i < mapped.length; i += 1000) {
-              await db.vocab.bulkPut(mapped.slice(i, i + 1000));
+
+            const curatedByHanzi = new Map(SEED_VOCAB.map((v) => [v.hanzi, v]));
+            const mapped: VocabItem[] = [];
+
+            for (const r of raw) {
+              const curated = curatedByHanzi.get(r.traditional);
+              if (curated) {
+                // Enrich curated STEM/Taiwan entry with official TBCL level, frequencyRank & 任務領域
+                mapped.push({
+                  ...curated,
+                  tbclLevel: r.tbclLevel ? `TBCL ${r.tbclLevel}` : curated.tbclLevel,
+                  isCoreWord: r.isCoreWord,
+                  topicDomain: r.topicDomain || curated.topicDomain,
+                  frequencyRank: r.frequencyRank,
+                  pos: r.pos || curated.pos,
+                  variants: r.variants,
+                  sources: r.sources,
+                });
+              } else {
+                mapped.push({
+                  id: r.id,
+                  hanzi: r.traditional,
+                  pinyin: r.pinyin,
+                  zhuyin: r.zhuyin,
+                  en: r.english,
+                  level: r.tocflLevel,
+                  domain: 'Daily',
+                  radical: Array.from(r.traditional)[0] || '字',
+                  strokes: 8,
+                  pos: r.pos,
+                  variants: r.variants,
+                  isCoreWord: r.isCoreWord,
+                  tbclLevel: r.tbclLevel ? `TBCL ${r.tbclLevel}` : undefined,
+                  topicDomain: r.topicDomain,
+                  frequencyRank: r.frequencyRank,
+                  sources: r.sources,
+                  collocations: r.variants && r.variants.length ? [r.traditional, ...r.variants] : [r.traditional],
+                  examples: [
+                    {
+                      zh: `在準備 ${r.tocflLevel} 時，請熟練「${r.traditional}」的台灣用法。`,
+                      pinyin: r.pinyin,
+                      en: r.english,
+                    },
+                  ],
+                });
+              }
+            }
+
+            // Chunked non-blocking upsert so UI stays responsive
+            for (let i = 0; i < mapped.length; i += 2000) {
+              await db.vocab.bulkPut(mapped.slice(i, i + 2000));
             }
             if (typeof window !== 'undefined') {
-              window.localStorage.setItem('taiflow_tocfl_vocab_ver', TOCFL_SEED_VER);
+              window.localStorage.setItem('taiflow_tocfl_vocab_ver', MASTER_SEED_VER);
             }
             registerDictionaryEntries(
               raw.map((r) => ({
-                t: r.t,
-                p: r.p,
-                z: r.z,
-                e: r.e,
-                level: r.l,
-                domain: 'TOCFL',
+                t: r.traditional,
+                p: r.pinyin,
+                z: r.zhuyin,
+                e: r.english,
+                level: r.tocflLevel,
+                domain: r.topicDomain || 'TOCFL',
               })),
               false
             );

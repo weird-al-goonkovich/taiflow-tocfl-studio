@@ -9,7 +9,7 @@ import {
   Sparkles,
   Volume2,
 } from 'lucide-react';
-import type { AppSettings, SrsCard, TocflBand, VocabDomain, VocabItem } from '../types';
+import type { AppSettings, SrsCard, TocflBand, UserVocabProgress, VocabDomain, VocabItem } from '../types';
 import { RubyText } from './RubyText';
 import { speakTaiwanText } from '../lib/taiwanAudio';
 import { SpeakButton } from './SpeakButton';
@@ -19,14 +19,30 @@ import { searchUnifiedOfflineDict } from '../db/offlineDictService';
 import { HanziText } from './HanziText';
 
 interface DictionarySrsModuleProps {
+  userId?: string;
   vocab: VocabItem[];
+  userVocabProgress?: UserVocabProgress[];
   srsCards: SrsCard[];
   settings: AppSettings;
   globalSearch: string;
   onAddCharsToPdf: (chars: string) => void;
 }
 
-const BANDS: ('ALL' | TocflBand)[] = ['ALL', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+const BANDS: ('ALL' | TocflBand)[] = ['ALL', 'Novice 1', 'Novice 2', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+const OFFICIAL_TOPIC_DOMAINS = [
+  '個人資料',
+  '工作',
+  '教育',
+  '房屋與家庭、環境',
+  '日常生活',
+  '閒暇時間、娛樂',
+  '與他人的關係',
+  '旅行',
+  '健康及身體照護',
+  '購物',
+  '飲食',
+  '其他',
+];
 const DOMAINS: ('ALL' | VocabDomain)[] = [
   'ALL',
   'Daily',
@@ -39,7 +55,9 @@ const DOMAINS: ('ALL' | VocabDomain)[] = [
 ];
 
 export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
+  userId = '',
   vocab,
+  userVocabProgress = [],
   srsCards,
   settings,
   globalSearch,
@@ -49,9 +67,49 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
   const [query, setQuery] = useState('');
   const [band, setBand] = useState<'ALL' | TocflBand>('ALL');
   const [domain, setDomain] = useState<'ALL' | VocabDomain>('ALL');
+  const [topicDomain, setTopicDomain] = useState<string>('ALL');
   const [posFilter, setPosFilter] = useState<string>('ALL');
   const [onlyCore, setOnlyCore] = useState(false);
+  const [sortBy, setSortBy] = useState<'official' | 'freq' | 'pinyin' | 'unmastered'>('official');
   const [addedToast, setAddedToast] = useState<string | null>(null);
+
+  const masteredVocabSet = useMemo(
+    () => new Set(userVocabProgress.filter((p) => p.status === 'mastered').map((p) => p.vocabId)),
+    [userVocabProgress]
+  );
+
+  const handleToggleMasteredWord = async (item: VocabItem) => {
+    if (!userId) return;
+    const id = `${userId}:${item.id}`;
+    const alreadyMastered = masteredVocabSet.has(item.id);
+    if (alreadyMastered) {
+      await db.userVocabProgress.delete(id);
+    } else {
+      await db.userVocabProgress.put({
+        id,
+        userId,
+        vocabId: item.id,
+        hanzi: item.hanzi,
+        status: 'mastered',
+        level: item.level,
+        domain: item.domain,
+        lastReviewedAt: Date.now(),
+      });
+      await logActivity(
+        {
+          title: `${item.hanzi} · Mastered`,
+          category: `${item.level} ${item.topicDomain ? `· ${item.topicDomain}` : ''}`,
+          metric: '+10 XP',
+          kind:
+            item.domain === 'Semiconductor' || item.domain === 'Physics' || item.domain === 'Math'
+              ? 'stem'
+              : 'vocab',
+          xp: 10,
+        },
+        userId
+      );
+    }
+  };
 
   // SRS state
   const [srsMode, setSrsMode] = useState<'recognition' | 'recall' | 'listening'>('recognition');
@@ -77,9 +135,10 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
 
   const filteredVocab = useMemo(() => {
     const q = stripToneMarks(redirectMatch ? redirectMatch.taiwan : effectiveQuery);
-    return vocab.filter((v) => {
+    const list = vocab.filter((v) => {
       if (band !== 'ALL' && v.level !== band) return false;
       if (domain !== 'ALL' && v.domain !== domain) return false;
+      if (topicDomain !== 'ALL' && v.topicDomain !== topicDomain) return false;
       if (onlyCore && !v.isCoreWord) return false;
       if (posFilter !== 'ALL' && !(v.pos || '').startsWith(posFilter)) return false;
       if (!q) return true;
@@ -93,7 +152,18 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
         v.en.toLowerCase().includes(q)
       );
     });
-  }, [vocab, band, domain, onlyCore, posFilter, effectiveQuery, redirectMatch]);
+
+    if (sortBy === 'freq') {
+      return [...list].sort((a, b) => (a.frequencyRank ?? 999999) - (b.frequencyRank ?? 999999));
+    }
+    if (sortBy === 'pinyin') {
+      return [...list].sort((a, b) => stripToneMarks(a.pinyin).localeCompare(stripToneMarks(b.pinyin)));
+    }
+    if (sortBy === 'unmastered') {
+      return [...list].sort((a, b) => Number(masteredVocabSet.has(a.id)) - Number(masteredVocabSet.has(b.id)));
+    }
+    return list;
+  }, [vocab, band, domain, topicDomain, onlyCore, posFilter, sortBy, effectiveQuery, redirectMatch, masteredVocabSet]);
 
   const cedictFallbackHits = useMemo(() => {
     if (!effectiveQuery || band !== 'ALL' || domain !== 'ALL') return [];
@@ -209,6 +279,29 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
               </div>
               <div className="h-6 w-px bg-[#EAECEF] hidden sm:block" />
               <select
+                value={topicDomain}
+                onChange={(e) => setTopicDomain(e.target.value)}
+                className="px-2.5 py-1 rounded-lg bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold text-[#374151]"
+                title="Filter by 12 official TOCFL Task Domains (任務領域)"
+              >
+                <option value="ALL">All 任務領域 (12 Topics)</option>
+                {OFFICIAL_TOPIC_DOMAINS.map((td) => (
+                  <option key={td} value={td}>
+                    {td}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                className="px-2.5 py-1 rounded-lg bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold text-[#374151]"
+              >
+                <option value="official">Sort: Official Order</option>
+                <option value="freq">Sort: Most Frequent First</option>
+                <option value="pinyin">Sort: Pinyin A–Z</option>
+                <option value="unmastered">Sort: Unmastered First</option>
+              </select>
+              <select
                 value={posFilter}
                 onChange={(e) => setPosFilter(e.target.value)}
                 className="px-2.5 py-1 rounded-lg bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold text-[#374151]"
@@ -256,47 +349,74 @@ export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {filteredVocab.slice(0, 60).map((item) => {
             const inSrs = srsVocabSet.has(item.id);
+            const isKnown = masteredVocabSet.has(item.id);
             return (
               <div
                 key={item.id}
-                className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 flex flex-col justify-between gap-3 hover:border-[#7C3AED]/40 transition"
+                className={`bg-white rounded-2xl border shadow-card p-5 flex flex-col justify-between gap-3 transition ${
+                  isKnown ? 'border-[#10B981]/60 bg-[#ECFDF5]/20' : 'border-[#EAECEF] hover:border-[#7C3AED]/40'
+                }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <RubyText
-                        hanzi={item.hanzi}
-                        pinyin={item.pinyin}
-                        zhuyin={item.zhuyin}
-                        rubyMode={settings.rubyMode}
-                        toneColors={settings.toneColors}
-                        size="lg"
-                      />
-                      <p className="text-sm font-semibold text-[#111827] mt-1.5">{item.en}</p>
+                    <div className="flex items-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleMasteredWord(item)}
+                        title={isKnown ? 'Mastered (click to uncheck)' : 'Tick: I know this word'}
+                        className={`mt-1 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
+                          isKnown
+                            ? 'bg-[#10B981] border-[#10B981] text-white'
+                            : 'bg-white border-slate-300 hover:border-[#7C3AED]'
+                        }`}
+                      >
+                        {isKnown && <CheckCircle2 className="w-3.5 h-3.5" />}
+                      </button>
+                      <div>
+                        <RubyText
+                          hanzi={item.hanzi}
+                          pinyin={item.pinyin}
+                          zhuyin={item.zhuyin}
+                          rubyMode={settings.rubyMode}
+                          toneColors={settings.toneColors}
+                          size="lg"
+                        />
+                        <p className="text-sm font-semibold text-[#111827] mt-1.5">{item.en}</p>
+                      </div>
                     </div>
                     <div className="flex flex-col items-end gap-1.5 shrink-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap justify-end items-center gap-1">
                         <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#171821] text-white">
                           {item.level}
                         </span>
-                        {item.pos && (
+                        {item.tbclLevel && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#F3F0FF] text-[#6C5CE7]">
+                            {item.tbclLevel}
+                          </span>
+                        )}
+                        {item.isCoreWord && (
                           <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                            ★ Core
+                          </span>
+                        )}
+                        {item.pos && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#F8F9FB] text-[#374151] border border-[#EAECEF]">
                             {item.pos}
                           </span>
                         )}
-                        <span
-                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                            item.domain === 'Semiconductor' || item.domain === 'Physics' || item.domain === 'Math'
-                              ? 'bg-[#F3F0FF] text-[#7C3AED]'
-                              : 'bg-[#ECFDF5] text-[#059669]'
-                          }`}
-                        >
-                          {item.domain}
-                        </span>
                       </div>
-                      <span className="text-[11px] text-[#6B7280]">
-                        部首 {item.radical} · {item.strokes} 畫
-                      </span>
+                      <div className="flex items-center gap-1.5 text-[10px] text-[#6B7280]">
+                        {item.topicDomain && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] text-[#059669] font-semibold">
+                            {item.topicDomain}
+                          </span>
+                        )}
+                        {item.frequencyRank && (
+                          <span className="font-mono font-semibold text-[#6B7280]">
+                            #{item.frequencyRank.toLocaleString()}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 

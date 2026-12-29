@@ -73,6 +73,8 @@ import { HanziText } from './components/HanziText';
 import { WordLookupPopover } from './components/WordLookupPopover';
 
 const NEXT_BAND: Record<TocflBand, TocflBand> = {
+  'Novice 1': 'Novice 2',
+  'Novice 2': 'A1',
   A1: 'A2',
   A2: 'B1',
   B1: 'B2',
@@ -249,14 +251,20 @@ export function App() {
   const activeBand: TocflBand = settings.targetBand || currentUser?.currentLevel || 'A1';
 
   const levelTargetTotal = useMemo(() => {
-    const count = vocab.filter((v) => v.level === activeBand).length;
+    const count =
+      activeBand === 'A1'
+        ? vocab.filter((v) => v.level === 'A1' || v.level === 'Novice 1' || v.level === 'Novice 2').length
+        : vocab.filter((v) => v.level === activeBand).length;
     return Math.max(1, count);
   }, [vocab, activeBand]);
 
   // Dynamic real Level Readiness % (starts strictly at 0%!)
   const readinessPct = useMemo(() => {
-    const bandWords = userVocabProgress.filter((v) => v.level === activeBand).length;
-    const vocabWeight = Math.min(1, bandWords / Math.max(1, Math.min(levelTargetTotal, 60)));
+    const bandWords =
+      activeBand === 'A1'
+        ? userVocabProgress.filter((v) => v.level === 'A1' || v.level === 'Novice 1' || v.level === 'Novice 2').length
+        : userVocabProgress.filter((v) => v.level === activeBand).length;
+    const vocabWeight = Math.min(1, bandWords / Math.max(1, Math.min(levelTargetTotal, 80)));
     const zhuyinWeight = activeBand === 'A1' ? Math.min(1, zhuyinMastered / 37) : 1;
     const grammarWeight = Math.min(1, grammarMastered / 20);
     const combined =
@@ -736,7 +744,9 @@ export function App() {
 
             {section === 'dictionary' && (
               <DictionarySrsModule
+                userId={currentUser.id}
                 vocab={vocab}
+                userVocabProgress={userVocabProgress}
                 srsCards={srsCards}
                 settings={settings}
                 globalSearch={globalSearch}
@@ -797,6 +807,7 @@ export function App() {
               <HanziPdfStudio
                 charMap={charMap}
                 vocab={vocab}
+                userVocabProgress={userVocabProgress}
                 srsCards={srsCards}
                 settings={settings}
                 injectedChars={injectedPdfChars}

@@ -5,6 +5,8 @@ release/
 build/icon.iconset/
 .venv-pdf/
 *.pdf
+*.xlsx
+*.ods
 .env
 .env.*
 .DS_Store

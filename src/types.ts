@@ -1,4 +1,4 @@
-export type TocflBand = 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
+export type TocflBand = 'Novice 1' | 'Novice 2' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
 export type VocabDomain =
   | 'Daily'
   | 'Campus'
@@ -59,6 +59,9 @@ export interface VocabItem {
   variants?: string[];
   isCoreWord?: boolean;
   tbclLevel?: string;
+  topicDomain?: string; // 12 official 任務領域 (e.g. 個人資料, 飲食, 旅行) or STEM domain
+  frequencyRank?: number; // Official NAER 通用詞頻表 rank
+  sources?: string[];
 }
 
 export interface CharEntry {

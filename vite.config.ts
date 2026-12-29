@@ -42,9 +42,11 @@ export default defineConfig({
               globPatterns: [
                 '**/*.{js,css,html,ico,png,svg,woff2}',
                 'data/cedict-tw.json',
-                'data/tocfl-a1-c2-vocab.json',
+                'data/tocfl-master-2026.json',
+                'data/tbcl-2026-hanzi.json',
+                'data/tbcl-2026-grammar.json',
               ],
-              maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
+              maximumFileSizeToCacheInBytes: 35 * 1024 * 1024,
               runtimeCaching: [
                 {
                   urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
