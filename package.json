@@ -1,0 +1,85 @@
+{
+  "name": "taiflow-tocfl-studio",
+  "version": "1.0.0",
+  "description": "TaiFlow (台流中文) — Cross-Platform Web PWA & Native macOS TOCFL (A1–C2), Taiwan STEM Mandarin & A4 Hanzi PDF Studio",
+  "main": "dist-electron/main.cjs",
+  "author": "TaiFlow Studio",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build:electron-main": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "build": "tsc --noEmit && vite build",
+    "build:electron": "ELECTRON=true tsc --noEmit && ELECTRON=true vite build && npm run build:electron-main",
+    "generate:icon": "node scripts/generate-icon.mjs",
+    "dist:mac": "npm run generate:icon && npm run build:electron && npx electron-builder --mac dmg",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "dexie": "^4.0.11",
+    "dexie-react-hooks": "^1.1.7",
+    "jspdf": "^2.5.2",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "recharts": "^2.15.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.25.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vite-plugin-pwa": "^0.21.1"
+  },
+  "build": {
+    "appId": "com.taiflow.tocflstudio",
+    "productName": "TaiFlow",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.education",
+      "icon": "build/icon.icns",
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "TaiFlow uses your microphone for Taiwanese Mandarin speaking practice and pronunciation feedback.",
+        "NSSpeechRecognitionUsageDescription": "TaiFlow uses speech recognition to evaluate spoken Taiwanese Mandarin."
+      }
+    },
+    "dmg": {
+      "title": "TaiFlow (台流中文)",
+      "window": {
+        "width": 540,
+        "height": 380
+      },
+      "contents": [
+        {
+          "x": 140,
+          "y": 190
+        },
+        {
+          "x": 400,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
+  }
+}

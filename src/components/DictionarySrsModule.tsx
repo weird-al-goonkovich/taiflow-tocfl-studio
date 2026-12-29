@@ -1,0 +1,454 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  FilePlus2,
+  Layers,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
+import type { AppSettings, SrsCard, TocflBand, VocabDomain, VocabItem } from '../types';
+import { RubyText } from './RubyText';
+import { speakZhTw } from '../utils/speech';
+import { stripToneMarks, TAIWAN_SWAP_RULES } from '../utils/zhTw';
+import { addVocabToSrs, computeNextSm2, db, logActivity } from '../db/db';
+
+interface DictionarySrsModuleProps {
+  vocab: VocabItem[];
+  srsCards: SrsCard[];
+  settings: AppSettings;
+  globalSearch: string;
+  onAddCharsToPdf: (chars: string) => void;
+}
+
+const BANDS: ('ALL' | TocflBand)[] = ['ALL', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+const DOMAINS: ('ALL' | VocabDomain)[] = [
+  'ALL',
+  'Daily',
+  'Campus',
+  'Workplace',
+  'Semiconductor',
+  'Physics',
+  'Math',
+  'Idiom',
+];
+
+export const DictionarySrsModule: React.FC<DictionarySrsModuleProps> = ({
+  vocab,
+  srsCards,
+  settings,
+  globalSearch,
+  onAddCharsToPdf,
+}) => {
+  const [tab, setTab] = useState<'dictionary' | 'srs'>('dictionary');
+  const [query, setQuery] = useState('');
+  const [band, setBand] = useState<'ALL' | TocflBand>('ALL');
+  const [domain, setDomain] = useState<'ALL' | VocabDomain>('ALL');
+  const [addedToast, setAddedToast] = useState<string | null>(null);
+
+  // SRS state
+  const [srsMode, setSrsMode] = useState<'recognition' | 'recall' | 'listening'>('recognition');
+  const [revealed, setRevealed] = useState(false);
+
+  const effectiveQuery = (query || globalSearch).trim();
+
+  // Simplified / Mainland redirect detection
+  const redirectMatch = useMemo(() => {
+    if (!effectiveQuery) return null;
+    return TAIWAN_SWAP_RULES.find(
+      (r) => r.mainland !== r.taiwan && effectiveQuery.includes(r.mainland)
+    );
+  }, [effectiveQuery]);
+
+  const filteredVocab = useMemo(() => {
+    const q = stripToneMarks(redirectMatch ? redirectMatch.taiwan : effectiveQuery);
+    return vocab.filter((v) => {
+      if (band !== 'ALL' && v.level !== band) return false;
+      if (domain !== 'ALL' && v.domain !== domain) return false;
+      if (!q) return true;
+      return (
+        v.hanzi.includes(effectiveQuery) ||
+        (redirectMatch && v.hanzi.includes(redirectMatch.taiwan)) ||
+        (v.simplifiedAlias && v.simplifiedAlias.includes(effectiveQuery)) ||
+        stripToneMarks(v.pinyin).includes(q) ||
+        v.zhuyin.includes(effectiveQuery) ||
+        v.en.toLowerCase().includes(q)
+      );
+    });
+  }, [vocab, band, domain, effectiveQuery, redirectMatch]);
+
+  const dueCards = useMemo(
+    () => srsCards.filter((c) => c.dueAt <= Date.now()).sort((a, b) => a.dueAt - b.dueAt),
+    [srsCards]
+  );
+
+  const currentCard = dueCards[0] || srsCards[0];
+
+  const handleAddSrs = async (item: VocabItem) => {
+    const added = await addVocabToSrs(item);
+    setAddedToast(added ? `Added 「${item.hanzi}」 to SRS Vault` : `「${item.hanzi}」 is already in SRS`);
+    setTimeout(() => setAddedToast(null), 2200);
+  };
+
+  const handleGrade = async (quality: 1 | 3 | 4 | 5) => {
+    if (!currentCard) return;
+    const updated = computeNextSm2(currentCard, quality);
+    await db.srsCards.put(updated);
+    await logActivity({
+      title: `${currentCard.hanzi} · SRS Review`,
+      category: `${currentCard.level} · Next in ${updated.intervalDays}d`,
+      metric: quality >= 4 ? '+15 XP' : '+8 XP',
+      kind: 'vocab',
+      xp: quality >= 4 ? 15 : 8,
+    });
+    setRevealed(false);
+  };
+
+  const srsVocabSet = useMemo(() => new Set(srsCards.map((c) => c.vocabId)), [srsCards]);
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Tabs */}
+      <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-bold text-[#111827]">Taiwan Dictionary &amp; SRS Vault</h2>
+            <p className="text-xs text-[#6B7280] mt-0.5">
+              Strict Taiwan Traditional Chinese (繁體中文 / 台灣用語) · 100% Offline Fuzzy Search &amp; SM-2 Flashcards
+            </p>
+          </div>
+          <div className="inline-flex p-1 rounded-xl bg-[#F3F4F8] border border-[#EAECEF]">
+            <button
+              onClick={() => setTab('dictionary')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition ${
+                tab === 'dictionary' ? 'bg-[#171821] text-white shadow-sm' : 'text-[#6B7280] hover:text-[#111827]'
+              }`}
+            >
+              Dictionary ({vocab.length})
+            </button>
+            <button
+              onClick={() => setTab('srs')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                tab === 'srs' ? 'bg-[#7C3AED] text-white shadow-sm' : 'text-[#6B7280] hover:text-[#111827]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              SRS Flashcards ({dueCards.length} due)
+            </button>
+          </div>
+        </div>
+
+        {addedToast && (
+          <div className="mt-3 px-3.5 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4" />
+            {addedToast}
+          </div>
+        )}
+
+        {tab === 'dictionary' && (
+          <div className="mt-4 space-y-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#6B7280] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search Traditional, Simplified (auto-redirects to TW), Pinyin, Zhuyin, or English (e.g. 晶片, 芯片, diànjīngtǐ, wafer)..."
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30"
+              />
+            </div>
+
+            {redirectMatch && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#F3F0FF] border border-[#DDD6FE] text-xs text-[#5B21B6] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>
+                  <strong>Taiwan Traditional Redirect:</strong> 「{redirectMatch.mainland}」 →{' '}
+                  <strong className="underline">{redirectMatch.taiwan}</strong> ({redirectMatch.reason})
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1">
+                {BANDS.map((b) => (
+                  <button
+                    key={b}
+                    onClick={() => setBand(b)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
+                      band === b
+                        ? 'bg-[#171821] text-white'
+                        : 'bg-[#F3F4F8] text-[#6B7280] hover:text-[#111827]'
+                    }`}
+                  >
+                    {b}
+                  </button>
+                ))}
+              </div>
+              <div className="h-6 w-px bg-[#EAECEF] hidden sm:block" />
+              <div className="flex flex-wrap gap-1">
+                {DOMAINS.map((d) => (
+                  <button
+                    key={d}
+                    onClick={() => setDomain(d)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
+                      domain === d
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'bg-[#F3F4F8] text-[#6B7280] hover:text-[#111827]'
+                    }`}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Dictionary Grid */}
+      {tab === 'dictionary' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {filteredVocab.slice(0, 60).map((item) => {
+            const inSrs = srsVocabSet.has(item.id);
+            return (
+              <div
+                key={item.id}
+                className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 flex flex-col justify-between gap-3 hover:border-[#7C3AED]/40 transition"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <RubyText
+                        hanzi={item.hanzi}
+                        pinyin={item.pinyin}
+                        zhuyin={item.zhuyin}
+                        rubyMode={settings.rubyMode}
+                        toneColors={settings.toneColors}
+                        size="lg"
+                      />
+                      <p className="text-sm font-semibold text-[#111827] mt-1.5">{item.en}</p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#171821] text-white">
+                          {item.level}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                            item.domain === 'Semiconductor' || item.domain === 'Physics' || item.domain === 'Math'
+                              ? 'bg-[#F3F0FF] text-[#7C3AED]'
+                              : 'bg-[#ECFDF5] text-[#059669]'
+                          }`}
+                        >
+                          {item.domain}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-[#6B7280]">
+                        部首 {item.radical} · {item.strokes} 畫
+                      </span>
+                    </div>
+                  </div>
+
+                  {item.taiwanNote && (
+                    <div className="mt-3 px-3 py-2 rounded-xl bg-[#F8F9FB] border border-[#F1F3F5] text-xs text-[#374151]">
+                      <span className="font-semibold text-[#7C3AED]">Taiwan Note: </span>
+                      {item.taiwanNote}
+                    </div>
+                  )}
+
+                  {item.collocations.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {item.collocations.map((col) => (
+                        <span
+                          key={col}
+                          className="px-2 py-0.5 rounded-md bg-[#F3F4F8] text-[11px] font-medium text-[#374151]"
+                        >
+                          {col}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {item.examples[0] && (
+                    <div className="mt-3 pt-3 border-t border-[#F1F3F5] space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-medium text-[#111827] leading-relaxed">
+                          {item.examples[0].zh}
+                        </p>
+                        <button
+                          onClick={() => speakZhTw(item.examples[0].zh, settings.ttsRate)}
+                          className="p-1 rounded-lg hover:bg-[#F3F0FF] text-[#6B7280] hover:text-[#7C3AED] shrink-0"
+                          title="Listen (zh-TW)"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[#6B7280]">{item.examples[0].en}</p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 pt-2">
+                  <button
+                    onClick={() => speakZhTw(item.hanzi, settings.ttsRate)}
+                    className="px-3 py-1.5 rounded-xl bg-[#F3F4F8] hover:bg-[#EAECEF] text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5 transition"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" /> Listen
+                  </button>
+                  <button
+                    onClick={() => handleAddSrs(item)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+                      inSrs
+                        ? 'bg-[#ECFDF5] text-[#059669]'
+                        : 'bg-[#171821] text-white hover:bg-[#2A2C3B]'
+                    }`}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> {inSrs ? 'In SRS' : 'Add to SRS'}
+                  </button>
+                  <button
+                    onClick={() => onAddCharsToPdf(item.hanzi)}
+                    className="px-3 py-1.5 rounded-xl border border-[#EAECEF] hover:border-[#7C3AED] hover:text-[#7C3AED] text-xs font-semibold text-[#374151] inline-flex items-center gap-1.5 transition ml-auto"
+                  >
+                    <FilePlus2 className="w-3.5 h-3.5" /> + Hanzi PDF
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          {filteredVocab.length === 0 && (
+            <div className="col-span-full bg-white rounded-2xl border border-[#EAECEF] p-10 text-center text-sm text-[#6B7280]">
+              No matching Taiwan Traditional Chinese entries found. Try searching by Pinyin, English, or STEM domain.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SRS Flashcard Engine */}
+      {tab === 'srs' && (
+        <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-6 max-w-2xl mx-auto">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+            <div className="flex items-center gap-2">
+              {(['recognition', 'recall', 'listening'] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => {
+                    setSrsMode(m);
+                    setRevealed(false);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize transition ${
+                    srsMode === m ? 'bg-[#7C3AED] text-white' : 'bg-[#F3F4F8] text-[#6B7280]'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+            <span className="text-xs font-semibold text-[#6B7280]">
+              {dueCards.length} due now · {srsCards.length} total in vault
+            </span>
+          </div>
+
+          {currentCard ? (
+            <div className="text-center py-6 space-y-6">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#F3F0FF] text-[#7C3AED] text-xs font-semibold">
+                {currentCard.level} · {currentCard.domain} · Rep {currentCard.repetitions}
+              </div>
+
+              {srsMode === 'recognition' && (
+                <div className="py-4">
+                  <div className="text-5xl font-bold font-hanzi text-[#111827] tracking-wider">
+                    {currentCard.hanzi}
+                  </div>
+                </div>
+              )}
+
+              {srsMode === 'recall' && (
+                <div className="py-4">
+                  <p className="text-2xl font-bold text-[#111827]">{currentCard.en}</p>
+                  <p className="text-xs text-[#6B7280] mt-2">Recall the Taiwan Traditional Chinese &amp; tones</p>
+                </div>
+              )}
+
+              {srsMode === 'listening' && (
+                <div className="py-4">
+                  <button
+                    onClick={() => speakZhTw(currentCard.hanzi, settings.ttsRate)}
+                    className="w-20 h-20 rounded-full bg-[#7C3AED] hover:bg-[#6C5CE7] text-white inline-flex items-center justify-center shadow-lg transition"
+                  >
+                    <Volume2 className="w-8 h-8" />
+                  </button>
+                  <p className="text-xs text-[#6B7280] mt-3">Click to hear zh-TW pronunciation</p>
+                </div>
+              )}
+
+              {!revealed ? (
+                <button
+                  onClick={() => {
+                    setRevealed(true);
+                    speakZhTw(currentCard.hanzi, settings.ttsRate);
+                  }}
+                  className="px-6 py-3 rounded-xl bg-[#171821] hover:bg-[#2A2C3B] text-white text-sm font-semibold transition"
+                >
+                  Reveal Answer
+                </button>
+              ) : (
+                <div className="space-y-5 animate-fade-in">
+                  <div className="p-5 rounded-2xl bg-[#F8F9FB] border border-[#EAECEF] space-y-2">
+                    <RubyText
+                      hanzi={currentCard.hanzi}
+                      pinyin={currentCard.pinyin}
+                      zhuyin={currentCard.zhuyin}
+                      rubyMode="both"
+                      toneColors={settings.toneColors}
+                      size="xl"
+                    />
+                    <p className="text-base font-bold text-[#111827] pt-1">{currentCard.en}</p>
+                    <button
+                      onClick={() => speakZhTw(currentCard.hanzi, settings.ttsRate)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7C3AED] hover:underline"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" /> Play zh-TW Audio
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-2.5">
+                    <button
+                      onClick={() => handleGrade(1)}
+                      className="py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition"
+                    >
+                      Again (1d)
+                    </button>
+                    <button
+                      onClick={() => handleGrade(3)}
+                      className="py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold transition"
+                    >
+                      Hard
+                    </button>
+                    <button
+                      onClick={() => handleGrade(4)}
+                      className="py-2.5 rounded-xl bg-[#ECFDF5] hover:bg-emerald-100 text-[#059669] text-xs font-bold transition"
+                    >
+                      Good
+                    </button>
+                    <button
+                      onClick={() => handleGrade(5)}
+                      className="py-2.5 rounded-xl bg-[#F3F0FF] hover:bg-[#E4DCFF] text-[#7C3AED] text-xs font-bold transition"
+                    >
+                      Easy
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="text-center py-10 text-sm text-[#6B7280]">
+              <RotateCcw className="w-8 h-8 mx-auto mb-2 text-[#7C3AED]" />
+              Your SRS vault is empty. Add words from the Dictionary!
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
