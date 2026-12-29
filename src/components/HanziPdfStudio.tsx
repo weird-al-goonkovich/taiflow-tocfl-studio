@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -10,12 +10,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AppSettings, CharEntry, HanziPdfRow, SrsCard, VocabItem } from '../types';
-import { extractHanziChars } from '../utils/zhTw';
 import {
   buildA4VectorHtml,
   COLS_PER_ROW,
   downloadBrowserA4Pdf,
   paginateHanziRows,
+  parseHanziEntries,
+  resolveRowCells,
   ROWS_PER_PAGE,
 } from '../utils/hanziPdfEngine';
 import { db, logActivity } from '../db/db';
@@ -30,83 +31,192 @@ interface HanziPdfStudioProps {
   onConsumeInjected?: () => void;
 }
 
-const DEFAULT_24_STEM = '半導體晶圓微影蝕刻良率電晶體能隙量子矩陣積分閘極';
+const DEFAULT_STEM_PHRASES = '半導體, 晶圓, 微影, 蝕刻, 良率, 電晶體, 量子力學, 微積分';
 
 const QUICK_DECKS = [
-  { label: '24 STEM Semiconductor/Physics/Math', chars: DEFAULT_24_STEM },
-  { label: '30 STEM (2-Page Auto-Pagination Test)', chars: '半導體晶圓微影蝕刻良率電晶體能隙量子矩陣積分閘極光罩薄膜沉積穿隧效應特徵向量' },
-  { label: 'TOCFL A1 Taiwan Survival', chars: '台灣台北捷運便當珍珠奶茶悠遊卡超商發票載具早安不好意思謝謝麻煩' },
-  { label: 'TOCFL B2–C2 Idioms & Formal', chars: '循序漸進精益求精不可或缺舉足輕重微乎其微抽絲剝繭固然然而抑或唯獨' },
+  {
+    label: '8 STEM Phrases (Word-per-Row)',
+    text: DEFAULT_STEM_PHRASES,
+  },
+  {
+    label: '24 Semiconductor & Physics Words',
+    text: '半導體, 晶圓, 晶片, 製程, 微影, 曝光, 蝕刻, 薄膜沉積, 光罩, 封裝測試, 良率, 電晶體, 閘極, 能隙, 摻雜, 無塵室, 晶圓代工, 量子力學, 電磁學, 熱力學, 折射率, 穿隧效應, 矩陣, 微積分',
+  },
+  {
+    label: '28 Words (2-Page Auto-Pagination)',
+    text: '半導體, 晶圓, 晶片, 製程, 微影, 曝光, 蝕刻, 薄膜沉積, 光罩, 封裝測試, 良率, 電晶體, 閘極, 能隙, 摻雜, 無塵室, 晶圓代工, 量子力學, 電磁學, 熱力學, 折射率, 穿隧效應, 矩陣, 微積分, 特徵值, 特徵向量, 傅立葉轉換, 偏微分方程',
+  },
+  {
+    label: 'TOCFL A1 Taiwan Daily',
+    text: '台灣, 台北, 捷運, 便當, 珍珠奶茶, 悠遊卡, 超商, 發票, 載具, 早餐店, 不好意思, 麻煩你',
+  },
 ];
+
+// Canonical A4 preview pixel dimensions at 96 DPI (210mm x 297mm)
+const A4_PREVIEW_W = 794;
+const A4_PREVIEW_H = 1123;
 
 export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
   charMap,
+  vocab,
   srsCards,
   settings,
   injectedChars,
   onConsumeInjected,
 }) => {
-  const [title, setTitle] = useState('TaiFlow 台流中文 · Semiconductor & STEM 24×20');
+  const [title, setTitle] = useState('TaiFlow 台流中文 · STEM & TOCFL 24×20');
   const [tag, setTag] = useState('TOCFL B2–C2 · STEM');
-  const [rawInput, setRawInput] = useState(DEFAULT_24_STEM);
+  const [inputMode, setInputMode] = useState<'phrase' | 'char'>('phrase');
+  const [rawInput, setRawInput] = useState(DEFAULT_STEM_PHRASES);
   const [removeDuplicates, setRemoveDuplicates] = useState(true);
   const [stripPunctuation, setStripPunctuation] = useState(true);
-  const [traceCount, setTraceCount] = useState(3);
+  const [traceCount, setTraceCount] = useState(2);
   const [meaningSide, setMeaningSide] = useState<'right' | 'left'>('right');
   const [pinyinMode, setPinyinMode] = useState<'first-only' | 'all-guides'>('first-only');
   const [showZhuyin, setShowZhuyin] = useState(false);
   const [fillBlankRows, setFillBlankRows] = useState(true);
+  const [showPhraseDividers, setShowPhraseDividers] = useState(true);
   const [previewPage, setPreviewPage] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const buildRowsFromInput = (text: string): HanziPdfRow[] => {
-    const chars = extractHanziChars(text, { removeDuplicates, stripPunctuation });
-    return chars.map((ch, idx) => {
-      const hit = charMap[ch];
+  // Responsive A4 preview scaling via ResizeObserver (Zero horizontal clipping!)
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const [previewScale, setPreviewScale] = useState(0.66);
+
+  useEffect(() => {
+    const el = previewContainerRef.current;
+    if (!el) return;
+    const updateScale = () => {
+      const avail = el.clientWidth - 4;
+      if (avail > 0) {
+        setPreviewScale(Math.min(1, avail / A4_PREVIEW_W));
+      }
+    };
+    updateScale();
+    const ro = new ResizeObserver(updateScale);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Build whole-word lookup map from the full Dictionary + STEM vocab database
+  const vocabByHanzi = useMemo(() => {
+    const map = new Map<string, VocabItem>();
+    for (const v of vocab) {
+      map.set(v.hanzi, v);
+    }
+    return map;
+  }, [vocab]);
+
+  const lookupPhraseData = (phrase: string): { pinyin: string; zhuyin: string; meaning: string } => {
+    // 1. Exact whole-word/phrase match in full Dictionary + STEM vocab DB
+    const exactVocab = vocabByHanzi.get(phrase);
+    if (exactVocab) {
       return {
-        id: `${ch}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-        char: ch,
-        pinyin: hit?.pinyin || '',
-        zhuyin: hit?.zhuyin || '',
-        meaning: hit?.meaning || '',
+        pinyin: exactVocab.pinyin,
+        zhuyin: exactVocab.zhuyin,
+        meaning: exactVocab.en.split(';')[0].trim(),
+      };
+    }
+
+    // 2. Single-character exact match in charMap
+    const chars = Array.from(phrase);
+    if (chars.length === 1 && charMap[chars[0]]) {
+      const hit = charMap[chars[0]];
+      return {
+        pinyin: hit.pinyin,
+        zhuyin: hit.zhuyin,
+        meaning: hit.meaning,
+      };
+    }
+
+    // 3. Multi-character custom phrase: compose per-character Pinyin & Zhuyin accurately
+    const pyParts = chars.map((c) => charMap[c]?.pinyin || '');
+    const zyParts = chars.map((c) => charMap[c]?.zhuyin || '');
+    return {
+      pinyin: pyParts.join(' ').trim(),
+      zhuyin: zyParts.join(' ').trim(),
+      meaning: '',
+    };
+  };
+
+  const buildRowsFromInput = (
+    text: string,
+    mode: 'phrase' | 'char' = inputMode,
+    dedup = removeDuplicates,
+    strip = stripPunctuation,
+    existingRows: HanziPdfRow[] = []
+  ): HanziPdfRow[] => {
+    const entries = parseHanziEntries(text, {
+      mode,
+      removeDuplicates: dedup,
+      stripPunctuation: strip,
+    });
+    const prevByWord = new Map(existingRows.map((r) => [r.char, r]));
+    return entries.map((word, idx) => {
+      const existing = prevByWord.get(word);
+      if (existing) return { ...existing, id: `${word}-${idx}` };
+      const lookedUp = lookupPhraseData(word);
+      return {
+        id: `${word}-${idx}`,
+        char: word,
+        pinyin: lookedUp.pinyin,
+        zhuyin: lookedUp.zhuyin,
+        meaning: lookedUp.meaning,
       };
     });
   };
 
-  const [rows, setRows] = useState<HanziPdfRow[]>(() => buildRowsFromInput(DEFAULT_24_STEM));
+  const [rows, setRows] = useState<HanziPdfRow[]>(() =>
+    buildRowsFromInput(DEFAULT_STEM_PHRASES, 'phrase', true, true)
+  );
 
-  // Handle characters sent from Dictionary / Reading Lab / STEM Hub
+  // Refresh auto-lookup when vocab finishes loading from IndexedDB
+  useEffect(() => {
+    if (vocab.length === 0) return;
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.meaning && r.pinyin) return r;
+        const lookedUp = lookupPhraseData(r.char);
+        return {
+          ...r,
+          pinyin: r.pinyin || lookedUp.pinyin,
+          zhuyin: r.zhuyin || lookedUp.zhuyin,
+          meaning: r.meaning || lookedUp.meaning,
+        };
+      })
+    );
+  }, [vocabByHanzi]);
+
+  // Handle whole word/phrase sent from Dictionary / Reading Lab / STEM Hub
   useEffect(() => {
     if (injectedChars) {
-      const combined = rawInput + injectedChars;
+      const trimmed = injectedChars.trim();
+      const separator = inputMode === 'phrase' && rawInput.trim().length > 0 ? ', ' : '';
+      const combined = `${rawInput.trim()}${separator}${trimmed}`;
       setRawInput(combined);
-      setRows(buildRowsFromInput(combined));
-      setToast(`Added 「${injectedChars}」 to A4 Hanzi Sheet!`);
+      setRows((prev) => buildRowsFromInput(combined, inputMode, removeDuplicates, stripPunctuation, prev));
+      setToast(`Added 「${trimmed}」 as a row in A4 Hanzi PDF Studio!`);
       setTimeout(() => setToast(null), 2600);
       onConsumeInjected?.();
     }
   }, [injectedChars]);
 
-  const syncFromInput = (text: string, dedup = removeDuplicates, strip = stripPunctuation) => {
+  const syncFromInput = (
+    text: string,
+    mode = inputMode,
+    dedup = removeDuplicates,
+    strip = stripPunctuation
+  ) => {
     setRawInput(text);
-    const chars = extractHanziChars(text, { removeDuplicates: dedup, stripPunctuation: strip });
-    setRows((prev) => {
-      const prevByChar = new Map(prev.map((r) => [r.char, r]));
-      return chars.map((ch, idx) => {
-        const existing = prevByChar.get(ch);
-        if (existing) return { ...existing, id: `${ch}-${idx}` };
-        const hit = charMap[ch];
-        return {
-          id: `${ch}-${idx}`,
-          char: ch,
-          pinyin: hit?.pinyin || '',
-          zhuyin: hit?.zhuyin || '',
-          meaning: hit?.meaning || '',
-        };
-      });
-    });
+    setRows((prev) => buildRowsFromInput(text, mode, dedup, strip, prev));
     setPreviewPage(0);
+  };
+
+  const handleModeSwitch = (nextMode: 'phrase' | 'char') => {
+    setInputMode(nextMode);
+    setTraceCount(nextMode === 'phrase' ? 2 : 3);
+    syncFromInput(rawInput, nextMode, removeDuplicates, stripPunctuation);
   };
 
   const pages = useMemo(() => paginateHanziRows(rows, fillBlankRows), [rows, fillBlankRows]);
@@ -114,8 +224,8 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
   const currentPreviewRows = pages[safePageIdx] || [];
 
   const handleLoadDueSrs = () => {
-    const srsChars = srsCards.map((c) => c.hanzi).join('');
-    syncFromInput(srsChars || DEFAULT_24_STEM);
+    const srsText = srsCards.map((c) => c.hanzi).join(', ');
+    syncFromInput(srsText || DEFAULT_STEM_PHRASES, inputMode);
     setTitle('TaiFlow · Due SRS Flashcard Writing Sheet');
     setTag('SRS Deck');
   };
@@ -123,7 +233,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
   const handleAutoFillRare = async () => {
     const missing = rows.filter((r) => !r.pinyin || !r.meaning);
     if (missing.length === 0) {
-      setToast('All characters already have Pinyin & Meaning filled!');
+      setToast('All rows already have Pinyin & Meaning filled!');
       setTimeout(() => setToast(null), 2200);
       return;
     }
@@ -141,7 +251,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     setRows(updated);
     setToast(
       filled > 0
-        ? `Auto-filled ${filled} rare character(s) and cached offline!`
+        ? `Auto-filled ${filled} entry(s) and cached offline!`
         : 'Offline mode: edit missing cells inline or add a Gemini/Ollama key in Settings.'
     );
     setTimeout(() => setToast(null), 3000);
@@ -165,12 +275,14 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
       pinyinMode,
       showZhuyin,
       fillBlankRows,
+      inputMode,
+      showPhraseDividers,
       updatedAt: Date.now(),
     });
     await logActivity({
-      title: `Saved A4 Sheet · ${rows.length} 字`,
+      title: `Saved A4 Sheet · ${rows.length} Rows`,
       category: title.slice(0, 24),
-      metric: `${rows.length} 字`,
+      metric: `${rows.length} rows`,
       kind: 'pdf',
       xp: 20,
     });
@@ -187,6 +299,8 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     pinyinMode,
     showZhuyin,
     fillBlankRows,
+    inputMode,
+    showPhraseDividers,
   };
 
   const handleDownloadPdf = async () => {
@@ -206,9 +320,9 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
         setToast(`Downloaded 300-DPI A4 PDF (${pages.length} page${pages.length > 1 ? 's' : ''})!`);
       }
       await logActivity({
-        title: `A4 PDF Export · ${rows.length} Hanzi`,
+        title: `A4 PDF Export · ${rows.length} Rows`,
         category: `24×20 Tianzige · ${pages.length}p`,
-        metric: `${rows.length} 字`,
+        metric: `${rows.length} rows`,
         kind: 'pdf',
         xp: 25,
       });
@@ -233,6 +347,8 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
     }
   };
 
+  const maxTraceSlider = inputMode === 'phrase' ? 4 : 8;
+
   return (
     <div className="space-y-5">
       {/* Header & Export Bar */}
@@ -240,7 +356,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
         <div>
           <h2 className="text-xl font-bold text-[#111827]">A4 Hanzi Writing Practice PDF Studio (24×20)</h2>
           <p className="text-xs text-[#6B7280] mt-0.5">
-            Exact 210×297mm A4 Tianzige (田字格) · 24 rows down × 20 square 8mm boxes across · Pinyin strip &amp; single-side meaning
+            Word &amp; Phrase-per-Row Tianzige (田字格) · Aligned Per-Box Pinyin · Whole-Word Ghost Traces · Single-Side Meaning
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -273,11 +389,30 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Left Controls & Inline Row Editor */}
         <div className="xl:col-span-5 space-y-4">
-          {/* Input & Quick Decks */}
           <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 space-y-3.5">
+            {/* Phrase Mode vs Single Char Mode Toggle */}
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F3F4F8] border border-[#EAECEF]">
+              <button
+                onClick={() => handleModeSwitch('phrase')}
+                className={`py-1.5 px-2 rounded-lg text-xs font-bold transition ${
+                  inputMode === 'phrase' ? 'bg-[#171821] text-white shadow-sm' : 'text-[#6B7280] hover:text-[#111827]'
+                }`}
+              >
+                Word / Phrase (1/row)
+              </button>
+              <button
+                onClick={() => handleModeSwitch('char')}
+                className={`py-1.5 px-2 rounded-lg text-xs font-bold transition ${
+                  inputMode === 'char' ? 'bg-[#7C3AED] text-white shadow-sm' : 'text-[#6B7280] hover:text-[#111827]'
+                }`}
+              >
+                Single Character Mode
+              </button>
+            </div>
+
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="text-[11px] font-semibold text-[#6B7280] block mb-1">Sheet Title</label>
@@ -300,7 +435,9 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[11px] font-semibold text-[#6B7280]">
-                  Custom Traditional Chinese Input ({rows.length} chars → {pages.length} A4 page{pages.length > 1 ? 's' : ''})
+                  {inputMode === 'phrase'
+                    ? `Words / Phrases (comma or newline separated · ${rows.length} rows → ${pages.length}p)`
+                    : `Single Characters (${rows.length} chars → ${pages.length}p)`}
                 </label>
                 <button
                   onClick={handleAutoFillRare}
@@ -313,7 +450,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                 value={rawInput}
                 onChange={(e) => syncFromInput(e.target.value)}
                 rows={3}
-                placeholder="Paste any Traditional Chinese characters, words, or sentences..."
+                placeholder="半導體, 晶圓, 微影, 蝕刻, 良率, 電晶體, 量子力學, 微積分"
                 className="w-full p-3 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-sm font-hanzi focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30"
               />
             </div>
@@ -323,7 +460,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                 <button
                   key={d.label}
                   onClick={() => {
-                    syncFromInput(d.chars);
+                    syncFromInput(d.text, inputMode);
                     setTitle(`TaiFlow · ${d.label}`);
                   }}
                   className="px-2.5 py-1 rounded-lg bg-[#F3F0FF] hover:bg-[#E4DCFF] text-[#6C5CE7] text-[11px] font-semibold transition"
@@ -342,17 +479,21 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
             {/* Layout Sliders & Toggles */}
             <div className="pt-3 border-t border-[#F1F3F5] space-y-3 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#374151]">Ghost Trace Count (Boxes 2–{traceCount + 1})</span>
+                <span className="font-semibold text-[#374151]">
+                  {inputMode === 'phrase' ? 'Whole-Word Trace Repeats (0–4)' : 'Ghost Trace Boxes (0–8)'}
+                </span>
                 <div className="flex items-center gap-2">
                   <input
                     type="range"
                     min={0}
-                    max={8}
-                    value={traceCount}
+                    max={maxTraceSlider}
+                    value={Math.min(traceCount, maxTraceSlider)}
                     onChange={(e) => setTraceCount(Number(e.target.value))}
                     className="w-24 accent-[#7C3AED]"
                   />
-                  <span className="font-bold text-[#7C3AED] w-4 text-right">{traceCount}</span>
+                  <span className="font-bold text-[#7C3AED] w-4 text-right">
+                    {Math.min(traceCount, maxTraceSlider)}
+                  </span>
                 </div>
               </div>
 
@@ -367,7 +508,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                   onClick={() => setPinyinMode(pinyinMode === 'first-only' ? 'all-guides' : 'first-only')}
                   className="px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] font-semibold text-[#111827]"
                 >
-                  Pinyin: <span className="text-[#7C3AED]">{pinyinMode === 'first-only' ? 'Box 1 Only' : 'All Guides'}</span>
+                  Pinyin: <span className="text-[#7C3AED]">{pinyinMode === 'first-only' ? 'Ref Word Only' : 'All Guides'}</span>
                 </button>
               </div>
 
@@ -378,7 +519,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                     checked={removeDuplicates}
                     onChange={(e) => {
                       setRemoveDuplicates(e.target.checked);
-                      syncFromInput(rawInput, e.target.checked, stripPunctuation);
+                      syncFromInput(rawInput, inputMode, e.target.checked, stripPunctuation);
                     }}
                   />
                   Remove Duplicates
@@ -389,7 +530,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                     checked={stripPunctuation}
                     onChange={(e) => {
                       setStripPunctuation(e.target.checked);
-                      syncFromInput(rawInput, removeDuplicates, e.target.checked);
+                      syncFromInput(rawInput, inputMode, removeDuplicates, e.target.checked);
                     }}
                   />
                   Strip Punctuation
@@ -410,6 +551,14 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                   />
                   Fill Blank 24×20 Grids
                 </label>
+                <label className="flex items-center gap-1.5 cursor-pointer col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={showPhraseDividers}
+                    onChange={(e) => setShowPhraseDividers(e.target.checked)}
+                  />
+                  Show Subtle Phrase Group Dividers (every L boxes)
+                </label>
               </div>
             </div>
           </div>
@@ -420,7 +569,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
               <h3 className="text-xs font-bold text-[#111827] uppercase tracking-wider">
                 Inline Row Editor ({rows.length} rows)
               </h3>
-              <span className="text-[11px] text-[#6B7280]">Up to {ROWS_PER_PAGE} Hanzi / page</span>
+              <span className="text-[11px] text-[#6B7280]">Up to {ROWS_PER_PAGE} rows / page</span>
             </div>
             <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
               {rows.map((r, idx) => (
@@ -429,7 +578,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                   className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[#F8F9FB] border border-[#EAECEF]"
                 >
                   <span className="w-5 text-[10px] font-bold text-[#6B7280] text-center">{idx + 1}</span>
-                  <span className="w-7 h-7 rounded-lg bg-white border border-[#EAECEF] flex items-center justify-center font-hanzi font-bold text-base text-[#111827] shrink-0">
+                  <span className="px-2 h-7 rounded-lg bg-white border border-[#EAECEF] flex items-center justify-center font-hanzi font-bold text-xs text-[#111827] shrink-0">
                     {r.char}
                   </span>
                   <input
@@ -440,7 +589,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                       setRows(next);
                     }}
                     placeholder="Pinyin"
-                    className="w-20 px-2 py-1 rounded-lg bg-white border border-[#EAECEF] text-[11px]"
+                    className="w-24 px-2 py-1 rounded-lg bg-white border border-[#EAECEF] text-[11px]"
                   />
                   <input
                     value={r.meaning}
@@ -449,7 +598,7 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
                       next[idx] = { ...r, meaning: e.target.value };
                       setRows(next);
                     }}
-                    placeholder="Concise meaning"
+                    placeholder="Whole word meaning"
                     className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white border border-[#EAECEF] text-[11px]"
                   />
                   <button
@@ -479,13 +628,13 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
           </div>
         </div>
 
-        {/* Right: Live Scaled A4 24x20 Preview */}
-        <div className="xl:col-span-7 bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 flex flex-col items-center">
-          <div className="w-full flex items-center justify-between mb-3">
+        {/* Right: Responsive Scaled A4 24x20 Preview (ResizeObserver — Zero Horizontal Clipping) */}
+        <div className="xl:col-span-7 bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 flex flex-col">
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="text-sm font-bold text-[#111827]">Live A4 Preview (210mm × 297mm)</h3>
               <p className="text-[11px] text-[#6B7280]">
-                24 rows × 20 Tianzige boxes · 8mm squares · 32mm {meaningSide}-side meaning column
+                Scaled {Math.round(previewScale * 100)}% · 24 rows × 20 Tianzige boxes · 32mm {meaningSide}-side meaning
               </p>
             </div>
             {pages.length > 1 && (
@@ -507,108 +656,144 @@ export const HanziPdfStudio: React.FC<HanziPdfStudioProps> = ({
             )}
           </div>
 
-          {/* Aspect-ratio locked A4 Sheet (210/297) */}
-          <div
-            className="w-full max-w-[560px] bg-white border border-slate-300 shadow-lg rounded-sm overflow-hidden"
-            style={{ aspectRatio: '210 / 297', padding: '0 3.8% 2.7% 3.8%' }}
-          >
-            {/* Header (13/297 = 4.38%) */}
+          {/* Responsive Measured Viewport Wrapper */}
+          <div ref={previewContainerRef} className="w-full flex justify-center overflow-hidden">
             <div
-              className="flex items-end justify-between border-b border-slate-200 pb-1"
-              style={{ height: '4.38%' }}
+              style={{
+                width: `${Math.round(A4_PREVIEW_W * previewScale)}px`,
+                height: `${Math.round(A4_PREVIEW_H * previewScale)}px`,
+                position: 'relative',
+              }}
             >
-              <div className="flex items-baseline gap-1.5 min-w-0">
-                <span className="text-[9px] font-bold text-[#111827] truncate">{title}</span>
-                <span className="text-[7px] font-bold px-1.5 py-0.5 rounded bg-[#F3F0FF] text-[#6C5CE7] shrink-0">
-                  {tag}
-                </span>
-              </div>
-              <span className="text-[7px] text-[#6B7280] shrink-0">
-                24×20 A4 · Page {safePageIdx + 1}/{pages.length}
-              </span>
-            </div>
-
-            {/* 24 Rows Container (276/297 = 92.93%) */}
-            <div className="flex flex-col" style={{ height: '92.93%' }}>
-              {currentPreviewRows.map((row, rIdx) => {
-                const meaningNode = (
-                  <div
-                    className="h-full border border-slate-300 rounded-[2px] bg-[#FAFAFC] px-1 flex items-center overflow-hidden"
-                    style={{ width: '16.5%' }}
-                  >
-                    <span className="text-[6px] leading-[1.15] text-slate-700 line-clamp-2 break-words">
-                      {row?.meaning || ''}
+              {/* Canonical 794x1123 A4 Canvas (exact 210:297 ratio) */}
+              <div
+                className="bg-white border border-slate-300 shadow-lg rounded-sm overflow-hidden"
+                style={{
+                  width: `${A4_PREVIEW_W}px`,
+                  height: `${A4_PREVIEW_H}px`,
+                  transform: `scale(${previewScale})`,
+                  transformOrigin: 'top left',
+                  padding: '0 30px 30px 30px', // 8mm L/R/B margins -> 734px usable width
+                }}
+              >
+                {/* Header: 13mm = 49px */}
+                <div
+                  className="flex items-end justify-between border-b border-slate-200 pb-2"
+                  style={{ height: '49px' }}
+                >
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    <span className="text-[13px] font-bold text-[#111827] truncate">{title}</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#F3F0FF] text-[#6C5CE7] shrink-0">
+                      {tag}
                     </span>
                   </div>
-                );
+                  <span className="text-[10px] text-[#6B7280] font-medium shrink-0 ml-2">
+                    24×20 A4 · Page {safePageIdx + 1} / {pages.length}
+                  </span>
+                </div>
 
-                const gridNode = (
-                  <div className="h-full flex flex-col" style={{ width: '82.47%' }}>
-                    {/* Pinyin Strip (2.6 / 10.6 = 24.5%) */}
-                    <div className="flex items-center" style={{ height: '24.5%' }}>
-                      <span className="text-[6px] font-semibold text-[#171821] leading-none whitespace-nowrap">
-                        {row
-                          ? showZhuyin && row.zhuyin
-                            ? `${row.pinyin} ${row.zhuyin}`
-                            : row.pinyin
-                          : ''}
-                      </span>
-                      {pinyinMode === 'all-guides' && (
-                        <div className="flex-1 border-b border-dashed border-slate-200 ml-1" />
-                      )}
-                    </div>
-                    {/* 20 Tianzige Boxes (8.0 / 10.6 = 75.5%) */}
-                    <div
-                      className="grid border-l border-slate-500"
-                      style={{
-                        height: '75.5%',
-                        gridTemplateColumns: `repeat(${COLS_PER_ROW}, minmax(0, 1fr))`,
-                      }}
-                    >
-                      {Array.from({ length: COLS_PER_ROW }).map((_, cIdx) => (
+                {/* 24 Rows Container: 276mm = 1044px (43.5px pitch per row) */}
+                <div className="flex flex-col" style={{ height: '1044px', width: '734px' }}>
+                  {currentPreviewRows.map((row, rIdx) => {
+                    const cells = resolveRowCells(row, traceCount, showPhraseDividers);
+
+                    const meaningNode = (
+                      <div
+                        className="border border-slate-300 rounded-[3px] bg-[#FAFAFC] px-1.5 flex items-center overflow-hidden shrink-0"
+                        style={{ width: '121px', height: '40px' }}
+                      >
+                        <span className="text-[9px] leading-[1.2] text-slate-700 font-medium line-clamp-2 break-words">
+                          {row?.meaning || ''}
+                        </span>
+                      </div>
+                    );
+
+                    const gridNode = (
+                      <div className="flex flex-col shrink-0" style={{ width: '605px', height: '40px' }}>
+                        {/* Pinyin / Zhuyin Strip: 2.6mm = 10px */}
                         <div
-                          key={cIdx}
-                          className="border-t border-r border-b border-slate-500 relative flex items-center justify-center"
+                          className="grid"
+                          style={{
+                            height: '10px',
+                            gridTemplateColumns: `repeat(${COLS_PER_ROW}, 1fr)`,
+                          }}
                         >
-                          <div className="absolute inset-x-0 top-1/2 border-t border-dashed border-slate-200 pointer-events-none" />
-                          <div className="absolute inset-y-0 left-1/2 border-l border-dashed border-slate-200 pointer-events-none" />
-                          {row && cIdx <= traceCount && (
-                            <span
-                              className={`relative z-10 font-hanzi text-[11px] leading-none ${
-                                cIdx === 0 ? 'text-[#111827]' : 'text-slate-400/35'
+                          {cells.map((cell, cIdx) => (
+                            <div
+                              key={cIdx}
+                              className={`flex items-center justify-center overflow-hidden whitespace-nowrap text-[8px] font-semibold leading-none ${
+                                cell.kind === 'ref'
+                                  ? 'text-[#171821]'
+                                  : pinyinMode === 'all-guides'
+                                  ? 'border-b border-dashed border-slate-200'
+                                  : ''
                               }`}
                             >
-                              {row.char}
-                            </span>
-                          )}
+                              {cell.kind === 'ref'
+                                ? showZhuyin && cell.zhuyin
+                                  ? `${cell.pinyin} ${cell.zhuyin}`
+                                  : cell.pinyin
+                                : ''}
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                );
 
-                return (
-                  <div
-                    key={rIdx}
-                    className="flex items-stretch"
-                    style={{ height: `${100 / ROWS_PER_PAGE}%`, paddingBottom: '0.32%' }}
-                  >
-                    {meaningSide === 'left' ? (
-                      <>
-                        {meaningNode}
-                        <div style={{ width: '1.03%' }} />
-                        {gridNode}
-                      </>
-                    ) : (
-                      <>
-                        {gridNode}
-                        <div style={{ width: '1.03%' }} />
-                        {meaningNode}
-                      </>
-                    )}
-                  </div>
-                );
-              })}
+                        {/* 20 Square Tianzige Boxes: 8.0mm = 30px */}
+                        <div
+                          className="grid border-l border-slate-500"
+                          style={{
+                            height: '30px',
+                            gridTemplateColumns: `repeat(${COLS_PER_ROW}, 1fr)`,
+                          }}
+                        >
+                          {cells.map((cell, cIdx) => (
+                            <div
+                              key={cIdx}
+                              className={`border-t border-r border-b border-slate-500 relative flex items-center justify-center ${
+                                cell.isPhraseBoundary ? 'border-l-[1.5px] border-l-[#6C5CE7]' : ''
+                              }`}
+                            >
+                              <div className="absolute inset-x-0 top-1/2 border-t border-dashed border-slate-200 pointer-events-none" />
+                              <div className="absolute inset-y-0 left-1/2 border-l border-dashed border-slate-200 pointer-events-none" />
+                              {cell.glyph && (
+                                <span
+                                  className={`relative z-10 font-hanzi text-[19px] leading-none ${
+                                    cell.kind === 'ref' ? 'text-[#111827]' : 'text-slate-400/35'
+                                  }`}
+                                >
+                                  {cell.glyph}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+
+                    return (
+                      <div
+                        key={rIdx}
+                        className="flex items-start"
+                        style={{ height: '43.5px', paddingBottom: '3.5px' }}
+                      >
+                        {meaningSide === 'left' ? (
+                          <>
+                            {meaningNode}
+                            <div style={{ width: '8px', flexShrink: 0 }} />
+                            {gridNode}
+                          </>
+                        ) : (
+                          <>
+                            {gridNode}
+                            <div style={{ width: '8px', flexShrink: 0 }} />
+                            {meaningNode}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
         </div>

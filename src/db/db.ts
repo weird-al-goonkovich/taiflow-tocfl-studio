@@ -49,6 +49,22 @@ export class TaiFlowDB extends Dexie {
       offlineQueue: '++id, status, type, createdAt',
       settings: 'id',
     });
+
+    // Version 2: Safe additive upgrade for 124+ modular TOCFL A1-C2 grammar patterns & mastered tracking
+    this.version(2).stores({
+      vocab: 'id, hanzi, level, domain, pinyin',
+      chars: 'char, pinyin',
+      grammar: 'id, level, category, pattern, mastered',
+      readings: 'id, level, domain',
+      conversations: 'id, level, domain',
+      srsCards: 'id, vocabId, dueAt, level, domain',
+      activities: '++id, kind, timestamp',
+      generatedSentences: '++id, level, createdAt',
+      grammarFixes: '++id, createdAt',
+      hanziSheets: '++id, updatedAt',
+      offlineQueue: '++id, status, type, createdAt',
+      settings: 'id',
+    });
   }
 }
 
@@ -91,9 +107,31 @@ export function ensureSeeded(): Promise<void> {
         await db.chars.bulkPut(SEED_CHARS);
       }
 
+      const SEED_GRAMMAR_VERSION = 'v2-grammar-124';
+      const currentSeedVer =
+        typeof window !== 'undefined' ? window.localStorage.getItem('taiflow_grammar_seed_ver') : null;
       const grammarCount = await db.grammar.count();
-      if (grammarCount < SEED_GRAMMAR.length) {
-        await db.grammar.bulkPut(SEED_GRAMMAR);
+
+      if (currentSeedVer !== SEED_GRAMMAR_VERSION || grammarCount < SEED_GRAMMAR.length) {
+        // Preserve any user-mastered flags & AI-generated patterns while replacing legacy v1 seed IDs
+        const existing = await db.grammar.toArray();
+        const masteredByPattern = new Map(
+          existing.filter((g) => g.mastered).map((g) => [g.pattern, true])
+        );
+        const legacyIds = existing
+          .filter((g) => /^g-[abc][12]-\d$/.test(g.id))
+          .map((g) => g.id);
+        if (legacyIds.length > 0) {
+          await db.grammar.bulkDelete(legacyIds);
+        }
+        const mergedSeeds = SEED_GRAMMAR.map((g) => ({
+          ...g,
+          mastered: masteredByPattern.get(g.pattern) || g.mastered || false,
+        }));
+        await db.grammar.bulkPut(mergedSeeds);
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem('taiflow_grammar_seed_ver', SEED_GRAMMAR_VERSION);
+        }
       }
 
       const readingCount = await db.readings.count();

@@ -1,19 +1,139 @@
 import { jsPDF } from 'jspdf';
 import type { HanziPdfRow } from '../types';
+import { isCjkChar } from './zhTw';
 
 export interface HanziSheetConfig {
   title: string;
   tag: string;
   rows: HanziPdfRow[];
-  traceCount: number; // 0..8
+  traceCount: number; // In phrase mode: 0..4 full-word repeats (L=1 defaults to 3); in char mode: 0..8
   meaningSide: 'right' | 'left';
   pinyinMode: 'first-only' | 'all-guides';
   showZhuyin: boolean;
   fillBlankRows: boolean;
+  inputMode?: 'phrase' | 'char';
+  showPhraseDividers?: boolean;
 }
 
 export const ROWS_PER_PAGE = 24;
 export const COLS_PER_ROW = 20;
+
+export function parseHanziEntries(
+  input: string,
+  options: {
+    mode: 'phrase' | 'char';
+    removeDuplicates: boolean;
+    stripPunctuation: boolean;
+  }
+): string[] {
+  const { mode, removeDuplicates, stripPunctuation } = options;
+  let items: string[] = [];
+
+  if (mode === 'char') {
+    const chars = Array.from(input.trim());
+    items = stripPunctuation
+      ? chars.filter((c) => isCjkChar(c))
+      : chars.filter((c) => c.trim().length > 0);
+  } else {
+    // Word / Phrase Mode: split on newlines, commas (ASCII / full-width / enumeration), semicolons, or whitespace
+    const rawTokens = input
+      .split(/[\n\r,，、;；\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    items = rawTokens
+      .map((tok) => {
+        const cleaned = stripPunctuation
+          ? Array.from(tok)
+              .filter((c) => isCjkChar(c))
+              .join('')
+          : tok;
+        return Array.from(cleaned).slice(0, COLS_PER_ROW).join('');
+      })
+      .filter((t) => t.length > 0);
+  }
+
+  if (!removeDuplicates) return items;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const it of items) {
+    if (!seen.has(it)) {
+      seen.add(it);
+      out.push(it);
+    }
+  }
+  return out;
+}
+
+export interface ResolvedBoxCell {
+  glyph: string;
+  kind: 'ref' | 'trace' | 'blank';
+  pinyin: string;
+  zhuyin: string;
+  isPhraseBoundary: boolean;
+}
+
+/**
+ * Resolves all 20 boxes for a single row:
+ * - Reference word in Boxes 0..L-1 (solid) with aligned per-box Pinyin/Zhuyin centered above each box
+ * - Whole-word ghost trace repetitions right after Box L-1, clamped so they never exceed Box 20
+ * - Blank Tianzige boxes up to Box 20
+ * - Optional phrase boundary indicator every L boxes when L > 1
+ */
+export function resolveRowCells(
+  row: HanziPdfRow | null,
+  traceCount: number,
+  showPhraseDividers = true
+): ResolvedBoxCell[] {
+  const cells: ResolvedBoxCell[] = Array.from({ length: COLS_PER_ROW }, () => ({
+    glyph: '',
+    kind: 'blank',
+    pinyin: '',
+    zhuyin: '',
+    isPhraseBoundary: false,
+  }));
+
+  if (!row || !row.char) return cells;
+
+  const chars = Array.from(row.char).slice(0, COLS_PER_ROW);
+  const L = chars.length;
+  if (L === 0) return cells;
+
+  const pyParts = row.pinyin.trim().split(/\s+/).filter(Boolean);
+  const zyParts = row.zhuyin.trim().split(/\s+/).filter(Boolean);
+
+  // Reference word in Boxes 0 .. L-1
+  for (let i = 0; i < L; i++) {
+    cells[i].glyph = chars[i];
+    cells[i].kind = 'ref';
+    cells[i].pinyin = pyParts[i] || (L === 1 ? row.pinyin.trim() : '');
+    cells[i].zhuyin = zyParts[i] || (L === 1 ? row.zhuyin.trim() : '');
+  }
+
+  // Whole-word trace repetitions (clamped so we never exceed Box 20)
+  const maxPossibleRepeats = Math.floor((COLS_PER_ROW - L) / L);
+  const actualRepeats = Math.max(0, Math.min(traceCount, maxPossibleRepeats));
+
+  for (let rep = 1; rep <= actualRepeats; rep++) {
+    const startIdx = rep * L;
+    for (let i = 0; i < L; i++) {
+      const idx = startIdx + i;
+      if (idx < COLS_PER_ROW) {
+        cells[idx].glyph = chars[i];
+        cells[idx].kind = 'trace';
+      }
+    }
+  }
+
+  // Subtle phrase-boundary divider every L boxes for multi-character words
+  if (showPhraseDividers && L > 1) {
+    for (let cIdx = L; cIdx < COLS_PER_ROW; cIdx += L) {
+      cells[cIdx].isPhraseBoundary = true;
+    }
+  }
+
+  return cells;
+}
 
 export function paginateHanziRows(
   rows: HanziPdfRow[],
@@ -57,32 +177,35 @@ export function buildA4VectorHtml(config: HanziSheetConfig): string {
     .map((pageRows, pIdx) => {
       const rowsHtml = pageRows
         .map((row) => {
-          const boxesHtml = Array.from({ length: COLS_PER_ROW })
-            .map((_, cIdx) => {
-              let glyph = '';
-              let cls = '';
-              if (row && row.char) {
-                if (cIdx === 0) {
-                  glyph = escapeHtml(row.char);
-                  cls = 'hanzi-ref';
-                } else if (cIdx <= config.traceCount) {
-                  glyph = escapeHtml(row.char);
-                  cls = 'hanzi-trace';
-                }
+          const cells = resolveRowCells(
+            row,
+            config.traceCount,
+            config.showPhraseDividers ?? true
+          );
+
+          const pyCellsHtml = cells
+            .map((cell) => {
+              if (cell.kind === 'ref') {
+                const label =
+                  config.showZhuyin && cell.zhuyin
+                    ? `${cell.pinyin} ${cell.zhuyin}`
+                    : cell.pinyin;
+                return `<div class="py-cell py-ref">${escapeHtml(label)}</div>`;
               }
-              return `<div class="tz-box"><span class="${cls}">${glyph}</span></div>`;
+              return `<div class="py-cell ${config.pinyinMode === 'all-guides' ? 'py-guide' : ''}"></div>`;
             })
             .join('');
 
-          const pyCellsHtml = Array.from({ length: COLS_PER_ROW })
-            .map((_, cIdx) => {
-              if (cIdx === 0 && row) {
-                const label = config.showZhuyin && row.zhuyin
-                  ? `${row.pinyin} ${row.zhuyin}`
-                  : row.pinyin;
-                return `<div class="py-cell py-first">${escapeHtml(label)}</div>`;
-              }
-              return `<div class="py-cell ${config.pinyinMode === 'all-guides' ? 'py-guide' : ''}"></div>`;
+          const boxesHtml = cells
+            .map((cell) => {
+              const cls =
+                cell.kind === 'ref'
+                  ? 'hanzi-ref'
+                  : cell.kind === 'trace'
+                  ? 'hanzi-trace'
+                  : '';
+              const dividerCls = cell.isPhraseBoundary ? ' phrase-div' : '';
+              return `<div class="tz-box${dividerCls}"><span class="${cls}">${escapeHtml(cell.glyph)}</span></div>`;
             })
             .join('');
 
@@ -152,10 +275,9 @@ export function buildA4VectorHtml(config: HanziSheetConfig): string {
     justify-content: space-between;
     padding-bottom: 2.2mm;
     border-bottom: 0.35mm solid #E5E7EB;
-    margin-bottom: 0;
   }
-  .hdr-left { display: flex; align-items: baseline; gap: 2.5mm; }
-  .hdr-title { font-size: 9.5pt; font-weight: 700; color: #111827; }
+  .hdr-left { display: flex; align-items: baseline; gap: 2.5mm; min-width: 0; }
+  .hdr-title { font-size: 9.5pt; font-weight: 700; color: #111827; white-space: nowrap; }
   .hdr-tag {
     font-size: 7pt;
     font-weight: 700;
@@ -163,8 +285,9 @@ export function buildA4VectorHtml(config: HanziSheetConfig): string {
     background: #F3F0FF;
     padding: 0.5mm 2mm;
     border-radius: 1mm;
+    white-space: nowrap;
   }
-  .hdr-right { font-size: 7.2pt; color: #6B7280; font-weight: 500; }
+  .hdr-right { font-size: 7.2pt; color: #6B7280; font-weight: 500; white-space: nowrap; }
   .rows-wrap {
     width: 194mm;
     height: 276mm;
@@ -195,16 +318,14 @@ export function buildA4VectorHtml(config: HanziSheetConfig): string {
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 5.5pt;
+    font-size: 5.2pt;
     line-height: 1;
     color: #374151;
     font-weight: 600;
     white-space: nowrap;
-    overflow: visible;
+    overflow: hidden;
   }
-  .py-first {
-    justify-content: flex-start;
-    padding-left: 0.3mm;
+  .py-ref {
     color: #171821;
   }
   .py-guide {
@@ -226,6 +347,9 @@ export function buildA4VectorHtml(config: HanziSheetConfig): string {
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+  .tz-box.phrase-div {
+    border-left: 0.85pt solid #6C5CE7;
   }
   .tz-box::before {
     content: "";
@@ -298,8 +422,6 @@ export function buildA4VectorHtml(config: HanziSheetConfig): string {
 
 /**
  * Browser 100% Offline High-DPI (300 DPI) Offscreen Canvas + jsPDF Direct `.pdf` Download.
- * Renders crisp system Traditional Chinese glyphs (BiauKai / Kaiti TC / Noto Serif TC) directly to
- * high-DPI canvas with zero CJK font-embedding tofu glitches offline!
  */
 export async function downloadBrowserA4Pdf(config: HanziSheetConfig): Promise<void> {
   const pages = paginateHanziRows(config.rows, config.fillBlankRows);
@@ -327,7 +449,6 @@ export async function downloadBrowserA4Pdf(config: HanziSheetConfig): Promise<vo
   for (let pIdx = 0; pIdx < pages.length; pIdx++) {
     if (pIdx > 0) doc.addPage('a4', 'portrait');
 
-    // Crisp white background
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, pageW, pageH);
 
@@ -374,35 +495,40 @@ export async function downloadBrowserA4Pdf(config: HanziSheetConfig): Promise<vo
       const row = pageRows[rIdx];
       const rowTop = startY + rIdx * rowPitch;
       const boxTop = rowTop + pyHeight;
+      const cells = resolveRowCells(
+        row,
+        config.traceCount,
+        config.showPhraseDividers ?? true
+      );
 
-      // Pinyin strip
-      if (row) {
-        const label =
-          config.showZhuyin && row.zhuyin ? `${row.pinyin} ${row.zhuyin}` : row.pinyin;
-        ctx.fillStyle = '#171821';
-        ctx.font = `600 ${mmToPx(2.0)}px ${uiFont}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, gridX + mmToPx(0.3), rowTop + pyHeight / 2);
-      }
-
-      if (config.pinyinMode === 'all-guides') {
-        ctx.save();
-        ctx.strokeStyle = '#E5E7EB';
-        ctx.lineWidth = mmToPx(0.15);
-        ctx.setLineDash([mmToPx(0.7), mmToPx(0.7)]);
-        ctx.beginPath();
-        ctx.moveTo(gridX + boxSize, rowTop + pyHeight - mmToPx(0.3));
-        ctx.lineTo(gridX + gridW, rowTop + pyHeight - mmToPx(0.3));
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // 20 Square Tianzige Boxes
       for (let cIdx = 0; cIdx < COLS_PER_ROW; cIdx++) {
+        const cell = cells[cIdx];
         const bx = gridX + cIdx * boxSize;
 
-        // Crosshairs (dashed #D1D5DB, 0.3pt)
+        // Per-box centered Pinyin / Zhuyin above reference boxes
+        if (cell.kind === 'ref' && (cell.pinyin || cell.zhuyin)) {
+          const label =
+            config.showZhuyin && cell.zhuyin
+              ? `${cell.pinyin} ${cell.zhuyin}`
+              : cell.pinyin;
+          ctx.fillStyle = '#171821';
+          ctx.font = `600 ${mmToPx(1.85)}px ${uiFont}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, bx + boxSize / 2, rowTop + pyHeight / 2, boxSize - mmToPx(0.4));
+        } else if (config.pinyinMode === 'all-guides') {
+          ctx.save();
+          ctx.strokeStyle = '#E5E7EB';
+          ctx.lineWidth = mmToPx(0.15);
+          ctx.setLineDash([mmToPx(0.7), mmToPx(0.7)]);
+          ctx.beginPath();
+          ctx.moveTo(bx, rowTop + pyHeight - mmToPx(0.3));
+          ctx.lineTo(bx + boxSize, rowTop + pyHeight - mmToPx(0.3));
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Crosshairs
         ctx.save();
         ctx.strokeStyle = '#D1D5DB';
         ctx.lineWidth = mmToPx(0.11);
@@ -415,18 +541,28 @@ export async function downloadBrowserA4Pdf(config: HanziSheetConfig): Promise<vo
         ctx.stroke();
         ctx.restore();
 
-        // Outer box border (#6B7280, 0.5pt)
+        // Outer square border
         ctx.strokeStyle = '#6B7280';
         ctx.lineWidth = mmToPx(0.18);
         ctx.strokeRect(bx, boxTop, boxSize, boxSize);
 
-        // Hanzi reference (Box 1) & ghost trace (Boxes 2..traceCount+1)
-        if (row && row.char && cIdx <= config.traceCount) {
-          ctx.fillStyle = cIdx === 0 ? '#111827' : 'rgba(107, 114, 128, 0.24)';
+        // Optional subtle phrase-boundary divider every L boxes
+        if (cell.isPhraseBoundary) {
+          ctx.strokeStyle = '#6C5CE7';
+          ctx.lineWidth = mmToPx(0.32);
+          ctx.beginPath();
+          ctx.moveTo(bx, boxTop);
+          ctx.lineTo(bx, boxTop + boxSize);
+          ctx.stroke();
+        }
+
+        // Hanzi glyph (ref or ghost trace)
+        if (cell.glyph) {
+          ctx.fillStyle = cell.kind === 'ref' ? '#111827' : 'rgba(107, 114, 128, 0.24)';
           ctx.font = `500 ${mmToPx(5.9)}px ${hanziFont}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(row.char, bx + boxSize / 2, boxTop + boxSize / 2 + mmToPx(0.3));
+          ctx.fillText(cell.glyph, bx + boxSize / 2, boxTop + boxSize / 2 + mmToPx(0.3));
         }
       }
 

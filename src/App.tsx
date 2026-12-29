@@ -119,7 +119,15 @@ export function App() {
     [vocab]
   );
 
-  const totalXp = useMemo(() => activities.reduce((acc, a) => acc + (a.xp || 0), 0), [activities]);
+  const masteredGrammarCount = useMemo(
+    () => grammar.filter((g) => g.mastered).length,
+    [grammar]
+  );
+
+  const totalXp = useMemo(
+    () => activities.reduce((acc, a) => acc + (a.xp || 0), 0) + masteredGrammarCount * 15,
+    [activities, masteredGrammarCount]
+  );
 
   const updateSettings = async (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch, id: 'default' };
@@ -488,7 +496,7 @@ export function App() {
               stats={{
                 vocabTotal: vocab.length,
                 stemTotal,
-                srsTotal: srsCards.length,
+                srsTotal: srsCards.length + masteredGrammarCount,
                 dueSrsCount,
                 cachedItemsCount: vocab.length + grammar.length + readings.length + genSentences + grammarFixes,
                 savedSheetsCount: savedSheets.length,

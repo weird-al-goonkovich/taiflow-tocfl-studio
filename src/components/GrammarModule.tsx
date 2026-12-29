@@ -1,8 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, Check, Volume2, X } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Search,
+  Sparkles,
+  Volume2,
+  X,
+} from 'lucide-react';
 import type { AppSettings, GrammarCategory, GrammarItem, TocflBand } from '../types';
 import { GRAMMAR_CATEGORIES, TOCFL_BANDS } from '../data/grammarData';
 import { speakZhTw } from '../utils/speech';
+import { db, logActivity } from '../db/db';
+import { generateMoreGrammarHybrid } from '../utils/ai';
 
 interface GrammarModuleProps {
   grammar: GrammarItem[];
@@ -17,49 +27,162 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
 }) => {
   const [band, setBand] = useState<'ALL' | TocflBand>('ALL');
   const [category, setCategory] = useState<'ALL' | GrammarCategory>('ALL');
+  const [search, setSearch] = useState('');
+  const [onlyMastered, setOnlyMastered] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const filtered = useMemo(
-    () =>
-      grammar.filter((g) => {
-        if (band !== 'ALL' && g.level !== band) return false;
-        if (category !== 'ALL' && g.category !== category) return false;
-        return true;
-      }),
-    [grammar, band, category]
+  const bandCounts = useMemo(() => {
+    const counts: Record<string, number> = { ALL: grammar.length };
+    for (const b of TOCFL_BANDS) {
+      counts[b] = grammar.filter((g) => g.level === b).length;
+    }
+    return counts;
+  }, [grammar]);
+
+  const masteredCount = useMemo(
+    () => grammar.filter((g) => g.mastered).length,
+    [grammar]
   );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return grammar.filter((g) => {
+      if (band !== 'ALL' && g.level !== band) return false;
+      if (category !== 'ALL' && g.category !== category) return false;
+      if (onlyMastered && !g.mastered) return false;
+      if (!q) return true;
+      return (
+        g.pattern.toLowerCase().includes(q) ||
+        g.pinyin.toLowerCase().includes(q) ||
+        g.meaning.toLowerCase().includes(q) ||
+        g.formula.toLowerCase().includes(q) ||
+        (g.usageNotes || '').toLowerCase().includes(q)
+      );
+    });
+  }, [grammar, band, category, search, onlyMastered]);
+
+  const handleToggleMastered = async (item: GrammarItem) => {
+    const nextVal = !item.mastered;
+    await db.grammar.update(item.id, { mastered: nextVal });
+    if (nextVal) {
+      await logActivity({
+        title: `Grammar Mastered · ${item.level}`,
+        category: item.pattern.slice(0, 22),
+        metric: '+15 XP',
+        kind: 'grammar',
+        xp: 15,
+      });
+    }
+  };
+
+  const handleGenerateMore = async () => {
+    const targetBand: TocflBand = band === 'ALL' ? settings.targetBand : band;
+    setGenerating(true);
+    setStatusMsg(null);
+    try {
+      const res = await generateMoreGrammarHybrid({
+        level: targetBand,
+        existingPatterns: grammar.filter((g) => g.level === targetBand).map((g) => g.pattern),
+        settings,
+      });
+      if (res.added.length > 0) {
+        setStatusMsg(
+          `Added ${res.added.length} new TOCFL ${targetBand} Taiwan patterns via ${res.source.toUpperCase()} and saved offline!`
+        );
+        await logActivity({
+          title: `AI Grammar Gen · ${targetBand}`,
+          category: `+${res.added.length} patterns saved offline`,
+          metric: '+20 XP',
+          kind: 'grammar',
+          xp: 20,
+        });
+      } else if (res.error) {
+        setStatusMsg(res.error);
+      }
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const activeBandLabel = band === 'ALL' ? settings.targetBand : band;
 
   return (
     <div className="space-y-5">
       <div className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 space-y-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#111827]">Grammar &amp; Sentence Structure Explorer</h2>
-          <p className="text-xs text-[#6B7280] mt-0.5">
-            TOCFL A1–C2 structural formulas, confusable comparisons, common pitfalls &amp; STEM examples
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-bold text-[#111827]">
+              Grammar &amp; Sentence Structure Explorer ({grammar.length} Patterns)
+            </h2>
+            <p className="text-xs text-[#6B7280] mt-0.5">
+              Textbook-grade TOCFL A1–C2 Taiwan Traditional reference · {masteredCount} / {grammar.length} mastered
+            </p>
+          </div>
+          <button
+            onClick={handleGenerateMore}
+            disabled={generating}
+            className="px-3.5 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6C5CE7] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition disabled:opacity-60"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {generating
+              ? `Generating ${activeBandLabel}...`
+              : `+ Generate More ${activeBandLabel} Patterns with AI`}
+          </button>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        {statusMsg && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-[#F3F0FF] border border-[#DDD6FE] text-xs font-semibold text-[#5B21B6]">
+            {statusMsg}
+          </div>
+        )}
+
+        {/* Search + Mastered toggle */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-[#6B7280] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search pattern, Pinyin, formula, or English meaning (e.g. 與其, 固然, 透過, passive)..."
+              className="w-full pl-10 pr-4 py-2 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-xs focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30"
+            />
+          </div>
+          <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#F8F9FB] border border-[#EAECEF] text-xs font-semibold text-[#374151] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyMastered}
+              onChange={(e) => setOnlyMastered(e.target.checked)}
+              className="accent-[#10B981]"
+            />
+            Mastered Only ({masteredCount})
+          </label>
+        </div>
+
+        {/* TOCFL Band Tabs with Real Counts */}
+        <div className="flex flex-wrap gap-1.5">
           <button
             onClick={() => setBand('ALL')}
-            className={`px-3 py-1 rounded-lg text-xs font-semibold ${
-              band === 'ALL' ? 'bg-[#171821] text-white' : 'bg-[#F3F4F8] text-[#6B7280]'
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+              band === 'ALL' ? 'bg-[#171821] text-white' : 'bg-[#F3F4F8] text-[#6B7280] hover:text-[#111827]'
             }`}
           >
-            All Bands
+            All ({bandCounts.ALL})
           </button>
           {TOCFL_BANDS.map((b) => (
             <button
               key={b}
               onClick={() => setBand(b)}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold ${
-                band === b ? 'bg-[#171821] text-white' : 'bg-[#F3F4F8] text-[#6B7280]'
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                band === b ? 'bg-[#171821] text-white' : 'bg-[#F3F4F8] text-[#6B7280] hover:text-[#111827]'
               }`}
             >
-              {b}
+              {b} ({bandCounts[b]})
             </button>
           ))}
         </div>
 
+        {/* Category Filter Pills */}
         <div className="flex flex-wrap gap-1.5">
           <button
             onClick={() => setCategory('ALL')}
@@ -87,11 +210,13 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
         {filtered.map((g) => (
           <div
             key={g.id}
-            className="bg-white rounded-2xl border border-[#EAECEF] shadow-card p-5 space-y-4"
+            className={`bg-white rounded-2xl border shadow-card p-5 space-y-4 transition ${
+              g.mastered ? 'border-[#10B981]/50' : 'border-[#EAECEF]'
+            }`}
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="px-2 py-0.5 rounded-md bg-[#171821] text-white text-[11px] font-bold">
                     {g.level}
                   </span>
@@ -99,16 +224,34 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
                     {g.category}
                   </span>
                   <span className="text-[11px] text-[#6B7280] font-medium">{g.register}</span>
+                  {g.isGenerated && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 text-[10px] font-bold">
+                      AI Saved
+                    </span>
+                  )}
                 </div>
                 <h3 className="text-lg font-bold text-[#111827] mt-1.5">{g.pattern}</h3>
                 <p className="text-xs text-[#6B7280]">{g.meaning}</p>
               </div>
-              <button
-                onClick={() => onPracticePattern(g)}
-                className="px-3.5 py-2 rounded-xl bg-[#171821] hover:bg-[#7C3AED] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
-              >
-                Practice in Sentence Maker <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleToggleMastered(g)}
+                  className={`px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition ${
+                    g.mastered
+                      ? 'bg-[#ECFDF5] border-[#10B981] text-[#059669]'
+                      : 'bg-white border-[#EAECEF] text-[#374151] hover:border-[#10B981]'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {g.mastered ? 'Mastered' : 'Mark Studied'}
+                </button>
+                <button
+                  onClick={() => onPracticePattern(g)}
+                  className="px-3.5 py-2 rounded-xl bg-[#171821] hover:bg-[#7C3AED] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                >
+                  Practice <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* Color-coded Formula */}
@@ -132,14 +275,23 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
               </div>
             </div>
 
-            {g.confusableWith && (
-              <p className="text-xs text-[#6B7280] bg-[#F8F9FB] px-3 py-2 rounded-xl">
-                <strong className="text-[#111827]">Comparison Note:</strong> {g.confusableWith}
-              </p>
+            {(g.usageNotes || g.confusableWith) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                {g.usageNotes && (
+                  <p className="text-[#374151] bg-[#F8F9FB] px-3 py-2 rounded-xl">
+                    <strong className="text-[#7C3AED]">Taiwan Nuance:</strong> {g.usageNotes}
+                  </p>
+                )}
+                {g.confusableWith && (
+                  <p className="text-[#374151] bg-[#F8F9FB] px-3 py-2 rounded-xl">
+                    <strong className="text-[#111827]">Compare With:</strong> {g.confusableWith}
+                  </p>
+                )}
+              </div>
             )}
 
             {/* Examples */}
-            <div className="space-y-2 pt-2 border-t border-[#F1F3F5]">
+            <div className="space-y-2.5 pt-2 border-t border-[#F1F3F5]">
               {g.examples.map((ex, i) => (
                 <div key={i} className="flex items-start justify-between gap-3 text-xs">
                   <div>
@@ -151,7 +303,10 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="text-[#6B7280] mt-0.5">{ex.pinyin}</p>
+                    <p className="text-[#6B7280] mt-0.5">
+                      {ex.pinyin}
+                      {ex.zhuyin ? ` · ${ex.zhuyin}` : ''}
+                    </p>
                     <p className="text-[#374151]">{ex.en}</p>
                   </div>
                   <button
@@ -165,6 +320,11 @@ export const GrammarModule: React.FC<GrammarModuleProps> = ({
             </div>
           </div>
         ))}
+        {filtered.length === 0 && (
+          <div className="bg-white rounded-2xl border border-[#EAECEF] p-10 text-center text-sm text-[#6B7280]">
+            No grammar patterns match your filter. Try clearing the search box or switching TOCFL bands.
+          </div>
+        )}
       </div>
     </div>
   );

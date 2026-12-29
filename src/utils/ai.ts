@@ -267,6 +267,74 @@ Return JSON: { "char": "${char}", "pinyin": "tone-marked pinyin", "zhuyin": "bop
   return null;
 }
 
+export async function generateMoreGrammarHybrid(params: {
+  level: TocflBand;
+  existingPatterns: string[];
+  settings: AppSettings;
+}): Promise<{
+  added: import('../types').GrammarItem[];
+  source: 'gemini' | 'ollama' | 'offline';
+  error?: string;
+}> {
+  const { level, existingPatterns, settings } = params;
+  const canOnline = (navigator.onLine && Boolean(settings.geminiApiKey)) || settings.useOllama;
+
+  if (!canOnline) {
+    return {
+      added: [],
+      source: 'offline',
+      error: 'Connect Wi-Fi + add a Gemini API key (or enable local Ollama) in Settings to generate additional AI grammar patterns.',
+    };
+  }
+
+  try {
+    const prompt = `Generate 5 additional, distinct Taiwanese Traditional Chinese (zh-TW) TOCFL ${level} grammar patterns that are NOT in this existing list:
+${existingPatterns.slice(0, 60).join(', ')}
+
+Include Semiconductor/Physics/Math STEM examples where natural for B1-C2.
+Valid categories: "Conjunctions", "Complements", "Aspect", "Passive/Disposal", "Discourse Particles", "Technical/Academic".
+Return ONLY JSON:
+{
+  "patterns": [
+    {
+      "pattern": "pattern name in Traditional Chinese",
+      "pinyin": "pinyin",
+      "category": "one of the 6 valid categories",
+      "formula": "[S] + ...",
+      "meaning": "concise English meaning",
+      "register": "Spoken TW | Standard | Formal-Academic",
+      "usageNotes": "Taiwan-specific nuance",
+      "confusableWith": "comparison with similar grammar",
+      "dontSay": "common wrong sentence",
+      "sayInstead": "natural Taiwan sentence",
+      "examples": [
+        { "zh": "Traditional Chinese example 1", "pinyin": "pinyin", "zhuyin": "zhuyin", "en": "English", "isStem": false },
+        { "zh": "Traditional Chinese example 2", "pinyin": "pinyin", "zhuyin": "zhuyin", "en": "English", "isStem": true }
+      ]
+    }
+  ]
+}`;
+    const { data, source } = await callLlmJson<{
+      patterns: Omit<import('../types').GrammarItem, 'id' | 'level'>[];
+    }>(prompt, settings);
+
+    const newItems: import('../types').GrammarItem[] = (data.patterns || []).map((p, idx) => ({
+      ...p,
+      id: `g-ai-${level.toLowerCase()}-${Date.now()}-${idx}`,
+      level,
+      isGenerated: true,
+      mastered: false,
+    }));
+
+    if (newItems.length > 0) {
+      await db.grammar.bulkPut(newItems);
+    }
+    return { added: newItems, source };
+  } catch (err) {
+    return { added: [], source: 'offline', error: String(err) };
+  }
+}
+
 export async function processOfflineQueue(settings: AppSettings): Promise<number> {
   const pending = await db.offlineQueue.where('status').equals('pending').toArray();
   let synced = 0;

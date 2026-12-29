@@ -74,11 +74,14 @@ export interface GrammarItem {
   formula: string;
   meaning: string;
   register: string;
+  usageNotes?: string;
   confusableWith?: string;
   dontSay: string;
   sayInstead: string;
-  examples: { zh: string; pinyin: string; en: string; isStem?: boolean }[];
+  examples: { zh: string; pinyin: string; zhuyin?: string; en: string; isStem?: boolean }[];
   slotTemplate?: GrammarSlotTemplate;
+  mastered?: boolean;
+  isGenerated?: boolean;
 }
 
 export interface ReadingQuestion {
@@ -182,9 +185,9 @@ export interface GrammarFixLog {
 
 export interface HanziPdfRow {
   id: string;
-  char: string;
-  pinyin: string;
-  zhuyin: string;
+  char: string; // Full word/phrase (or single char in single-char mode)
+  pinyin: string; // Space-separated syllables aligned to each character
+  zhuyin: string; // Space-separated zhuyin aligned to each character
   meaning: string;
 }
 
@@ -198,6 +201,8 @@ export interface SavedHanziSheet {
   pinyinMode: 'first-only' | 'all-guides';
   showZhuyin: boolean;
   fillBlankRows: boolean;
+  inputMode?: 'phrase' | 'char';
+  showPhraseDividers?: boolean;
   updatedAt: number;
 }
 

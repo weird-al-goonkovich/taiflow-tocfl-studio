@@ -17,21 +17,21 @@ const TRACKS = [
     label: 'Semiconductor Industry (半導體產業)',
     icon: Cpu,
     accent: 'bg-[#F3F0FF] text-[#7C3AED] border-[#E5DCFF]',
-    sample24: '半導體晶圓晶片製程微影蝕刻薄膜沉積光罩封裝良率電晶體閘極能隙',
+    sample24: '半導體, 晶圓, 晶片, 製程, 微影, 曝光, 蝕刻, 薄膜沉積, 光罩, 封裝測試, 良率, 電晶體, 閘極, 能隙, 摻雜, 無塵室, 晶圓代工',
   },
   {
     key: 'Physics' as const,
     label: 'Physics (物理學)',
     icon: Atom,
     accent: 'bg-[#ECFDF5] text-[#059669] border-[#D1FAE5]',
-    sample24: '量子力學電磁熱波粒二象性折射率場磁通動守恆簡諧運動穿隧效應雷射',
+    sample24: '量子力學, 電磁學, 熱力學, 波粒二象性, 折射率, 電場, 磁通量, 動量守恆, 簡諧運動, 半導體物理, 能帶結構, 穿隧效應, 雷射',
   },
   {
     key: 'Math' as const,
     label: 'Mathematics (數學)',
     icon: Sigma,
     accent: 'bg-amber-50 text-amber-700 border-amber-200',
-    sample24: '微積分偏方線性代數矩陣特徵值向量場梯度散旋傅立葉轉換收斂發機率',
+    sample24: '微積分, 偏微分方程, 線性代數, 矩陣, 特徵值, 特徵向量, 向量場, 梯度, 散度, 旋度, 傅立葉轉換, 積分, 收斂, 發散, 機率分佈',
   },
 ];
 
